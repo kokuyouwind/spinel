@@ -286,6 +286,16 @@ SP_LIB_HDRS := $(wildcard lib/*.h) $(PLATFORM_HDRS)
 .PHONY: test-pch
 test-pch: $(TEST_PCHS)
 
+# A flag TEST_WARN_SUPPRESS adds that TEST_LOCAL_CFLAGS does not list turns the
+# PCH and the result cache off for every test, with no message: clang's
+# -fbracket-depth did so for a week.
+.PHONY: test-pch-flags-check
+test-pch-flags-check:
+	@for arg in $(TEST_WARN_SUPPRESS); do \
+	  case "$$arg" in ($(TEST_LOCAL_CFLAGS)) ;; (*) \
+	    echo "test-pch-flags-check: TEST_WARN_SUPPRESS has $$arg, which TEST_LOCAL_CFLAGS does not list; add it there if it reads no file"; exit 1;; esac; \
+	done
+
 $(PCH_ROOT)/nopoly/spinel_rt.h.gch: PCH_TU_DEFINE := -DSP_TU_NO_POLY_RENDER=1
 $(PCH_ROOT)/novalues/spinel_rt.h.gch: PCH_TU_DEFINE := -DSP_TU_NO_POLY_VALUES=1
 ifneq ($(TEST_PCHS),)
@@ -487,7 +497,7 @@ tree-walk-stack-test: $(SPINEL)
 
 test-run: tree-walk-stack-test
 
-test: lib/spinel_rt_responds_generated.h $(SPINEL_TIMEOUT) cext-header-test cext-gc-test cext-exceptions-test cext-recorder-test cext-compiler-test cext-threads-test concat-repr-test
+test: test-pch-flags-check lib/spinel_rt_responds_generated.h $(SPINEL_TIMEOUT) cext-header-test cext-gc-test cext-exceptions-test cext-recorder-test cext-compiler-test cext-threads-test concat-repr-test
 	@if [ -z "$(TIMEOUT_BIN)" ]; then \
 	  echo "WARNING: no 'timeout'/'gtimeout' on PATH -- tests run with NO time limit."; \
 	  echo "         A hanging test will hang this run until the CI job's own limit."; \
