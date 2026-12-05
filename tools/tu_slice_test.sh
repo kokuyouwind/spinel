@@ -80,6 +80,16 @@ k1=$(key "$al" "$main")
 k2=$(key "$(printf '%s' "$al" | sed 's/return 1;/return 2;/')" "$main")
 [ -n "$k1" ] && [ "$k1" != "$k2" ] || bad "a changed alias target kept the key"
 
+# clang at -O0 emits a function declared both with and without `inline`
+# whether or not anything calls it, so it is in every key.
+both='static inline int twice(int x) { return 2 * x; }
+static int twice(int x);'
+k1=$(key "$both
+$used" "$main")
+k2=$(key "$(printf '%s' "$both" | sed 's/2 \* x/3 * x/')
+$used" "$main")
+[ -n "$k1" ] && [ "$k1" != "$k2" ] || bad "a function declared with and without inline is not in the key"
+
 # A name with several declarations keeps all of them: a later one may add an
 # attribute that changes how the function is compiled.
 k1=$(key "static int used(int x);
@@ -123,15 +133,22 @@ k=$(printf '# 1 "m.c"\nint main(void) { return 0;\n' | "$slicer" key 2>/dev/null
 export OBJ_CACHE_DIR="$tmp/cache" TU_SLICE_LOG="$tmp/log"
 printf '%s\n' "$used" > "$tmp/h.h"; printf '#include "h.h"\n%s\n' "$main" > "$tmp/m.c"
 "$slicer" cc $cc -I"$tmp" -c "$tmp/m.c" -o "$tmp/a.o" || bad "cc mode: the compile failed"
-printf '%s\nstatic int later(void) { return 9; }\n' "$used" > "$tmp/h.h"
-"$slicer" cc $cc -I"$tmp" -c "$tmp/m.c" -o "$tmp/b.o" || bad "cc mode: the second compile failed"
-cmp -s "$tmp/a.o" "$tmp/b.o" || bad "cc mode: the reused object differs"
-printf 'static int used(int x) { return x + 5; }\n' > "$tmp/h.h"
-"$slicer" cc $cc -I"$tmp" -c "$tmp/m.c" -o "$tmp/c.o" || bad "cc mode: the third compile failed"
-cmp -s "$tmp/a.o" "$tmp/c.o" && bad "cc mode: a changed callee reused the object"
-[ "$(tr '\n' ' ' < "$tmp/log")" = "miss hit miss " ] || bad "cc mode: expected miss hit miss, got $(tr '\n' ' ' < "$tmp/log")"
-GATE_CACHE=0 "$slicer" cc $cc -I"$tmp" -c "$tmp/m.c" -o "$tmp/d.o" || bad "cc mode: GATE_CACHE=0 failed"
-[ "$(tail -1 "$tmp/log")" = uncached ] || bad "cc mode: GATE_CACHE=0 used the cache"
+if [ "$(cat "$tmp/log")" = uncached ]; then
+  # gcc at -O0: the cc mode compiles every time, and the kept declarations
+  # are not what its objects are made of
+  echo "tu-slice-test: this compiler and -O level are not cached; the object comparisons are skipped"
+  set --
+else
+  printf '%s\nstatic int later(void) { return 9; }\n' "$used" > "$tmp/h.h"
+  "$slicer" cc $cc -I"$tmp" -c "$tmp/m.c" -o "$tmp/b.o" || bad "cc mode: the second compile failed"
+  cmp -s "$tmp/a.o" "$tmp/b.o" || bad "cc mode: the reused object differs"
+  printf 'static int used(int x) { return x + 5; }\n' > "$tmp/h.h"
+  "$slicer" cc $cc -I"$tmp" -c "$tmp/m.c" -o "$tmp/c.o" || bad "cc mode: the third compile failed"
+  cmp -s "$tmp/a.o" "$tmp/c.o" && bad "cc mode: a changed callee reused the object"
+  [ "$(tr '\n' ' ' < "$tmp/log")" = "miss hit miss " ] || bad "cc mode: expected miss hit miss, got $(tr '\n' ' ' < "$tmp/log")"
+  GATE_CACHE=0 "$slicer" cc $cc -I"$tmp" -c "$tmp/m.c" -o "$tmp/d.o" || bad "cc mode: GATE_CACHE=0 failed"
+  [ "$(tail -1 "$tmp/log")" = uncached ] || bad "cc mode: GATE_CACHE=0 used the cache"
+fi
 unset OBJ_CACHE_DIR TU_SLICE_LOG
 
 # The corpus programs: the kept declarations compile to the same object.
@@ -145,8 +162,8 @@ $TUS_CC -E "$d/t.c" -o "$d/whole/t.i" 2>/dev/null || { echo "skip $f (not prepro
 cmp -s "$d/whole/t.o" "$d/kept/t.o" && echo "same $f" || echo "FAIL $f (the kept declarations compile to another object)"
 rm -rf "$d"
 '
-# the compiles run inside the temp directory: make -Ilib absolute
-cc_abs=$(printf '%s' "$cc" | sed "s| -Ilib| -I$(pwd)/lib|g")
+# preprocessed text includes nothing: clang rejects an unused -I under -Werror
+cc_abs=$(printf '%s' "$cc" | sed 's| -I[^ ]*||g')
 if [ $# -gt 0 ]; then
   printf '%s\n' "$@" | TUS_TMP="$tmp" TUS_SPINEL="$spinel" TUS_SLICER="$slicer" TUS_CC="$cc" TUS_CC_ABS="$cc_abs" \
     xargs -P "$jobs" -n 1 sh -c "$one" sh > "$tmp/progs"

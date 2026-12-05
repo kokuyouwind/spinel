@@ -23,7 +23,9 @@
  *   - it is a root: a #pragma, a top-level asm, an item whose attributes give
  *     an unreferenced declaration an effect (constructor, destructor, used,
  *     alias, ifunc, section, weak, weakref, retain), a definition with
- *     external linkage, or an item this parser cannot name;
+ *     external linkage, a function declared both with and without `inline`
+ *     (clang emits one at -O0 whether or not it is called), or an item this
+ *     parser cannot name;
  *   - it declares a name that a kept item mentions. Every identifier token of
  *     a kept item counts as a mention, whatever its role (a field or a label
  *     with the name of a function keeps that function), and so does every
@@ -52,7 +54,7 @@
  * (the precompiled header, the runtime archive), not by a cached program. It compiles uncached when
  * GATE_CACHE=0, when the command is not one plain `-c SRC.c -o OUT`, when a
  * flag ties the object to this machine or adds an output (-march=native, -g,
- * -MD, coverage), or when the input cannot be sliced. Entries are gzip files
+ * -MD, coverage), under gcc at -O0, or when the input cannot be sliced. Entries are gzip files
  * in $OBJ_CACHE_DIR (build/obj-cache), written by rename. $TU_SLICE_LOG
  * names a file that gets one word per compile: hit, miss or uncached.
  */
@@ -132,7 +134,7 @@ static Item *items; static int nitems, capitems;
 
 /* kw: 0 an identifier, 1 a keyword, 2 a keyword whose parenthesis is not a
  * declarator. counter: 1 + the index of its --counter-prefix, or 0. */
-typedef struct { const char *s; int len; int first_def, counter_item; unsigned char seen, kw, root_attr, counter, classified; } Name;
+typedef struct { const char *s; int len; int first_def, counter_item; unsigned char seen, kw, root_attr, counter, classified, fn_inline, fn_plain; } Name;
 static Name *names; static int nnames, capnames;
 static int *name_tab; static int name_tab_size;
 typedef struct { int name, item, next; } Def;
@@ -174,7 +176,7 @@ static int name_id(const char *s, int len) {
     j = (j + 1) & (uint32_t)(name_tab_size - 1);
   }
   names = grow(names, &capnames, nnames + 1, sizeof(Name));
-  names[nnames] = (Name){ s, len, -1, -1, 0, 0, 0, 0, 0 };
+  names[nnames] = (Name){ s, len, -1, -1, 0, 0, 0, 0, 0, 0, 0 };
   name_tab[j] = nnames;
   return nnames++;
 }
@@ -363,6 +365,11 @@ static void analyze(int it) {
     }
   }
   if (ndecl == 0) I->root = 1;
+  /* note which of a function's declarations say `inline` (see slice()) */
+  if (!has_typedef && (is_fundef || has_proto))
+    for (int d = ndefs - 1; d >= 0 && defs[d].item == it; d--) {
+      if (has_inline) names[defs[d].name].fn_inline = 1; else names[defs[d].name].fn_plain = 1;
+    }
   /* A definition with external linkage is emitted whether or not this file
    * uses it, and another object may. `extern inline` is the gnu_inline form
    * the C library uses: no definition is emitted for it. */
@@ -508,6 +515,12 @@ static void slice(char *src, size_t len, const char *ident, const char *emit, ch
 
   for (int i = 0; i < nitems; i++) analyze(i);
 
+  /* clang at -O0 emits a static function that nothing calls when one of its
+   * declarations says `inline` and another does not (lib/spinel_rt.h declares
+   * sp_PolyArray_push that way). Keep every function declared both ways. */
+  for (int d = 0; d < ndefs; d++)
+    if (names[defs[d].name].fn_inline && names[defs[d].name].fn_plain) items[defs[d].item].root = 1;
+
   /* counter names: each lives in one item, is not declared at top level, is not called */
   for (int i = 0; i < nitems; i++)
     for (int k = items[i].t0; k < items[i].t1; k++) {
@@ -651,11 +664,12 @@ static int ends_with(const char *s, const char *suffix) {
 
 static int cc_mode(int argc, char **argv) {
   const char *off = getenv("GATE_CACHE");
-  const char *src = 0, *out = 0;
+  const char *src = 0, *out = 0, *opt = "-O0";
   int compile = 0, plain = 1;
   for (int i = 1; i < argc; i++) {
     const char *a = argv[i];
     if (!strcmp(a, "-c")) compile = 1;
+    else if (!strncmp(a, "-O", 2)) opt = a;
     else if (!strcmp(a, "-o") && i + 1 < argc) out = argv[++i];
     else if (!strcmp(a, "-include-pch") && i + 1 < argc) i++;
     else if (!strcmp(a, "-march=native") || !strcmp(a, "-mtune=native") || !strcmp(a, "-mcpu=native")) plain = 0;
@@ -682,6 +696,10 @@ static int cc_mode(int argc, char **argv) {
     ccid = ccid_own;
   }
   if (!eargv || !ccid || uname(&un) != 0) { execvp(argv[0], argv); return 127; }
+  /* gcc at -O0 emits every static function of the headers, called or not,
+   * so the kept declarations do not decide its object. clang at -O0 emits
+   * the ones that are called. */
+  if (!strcmp(opt, "-O0") && !strstr(ccid, "clang")) { note("uncached"); execvp(argv[0], argv); return 127; }
   ident_cap += strlen(ccid) + sizeof un;
   char *ident = malloc(ident_cap);
   if (!ident) { execvp(argv[0], argv); return 127; }
