@@ -600,13 +600,17 @@ module Enumerable
   # do not cover.
   def inject
     if block_given?
-      acc = first
-      skip = true
+      # one walk with a flag, as min_by takes its first element: the first
+      # element seeds the accumulator as it comes, and an empty receiver
+      # answers nil (`first` would answer an empty Range's begin)
+      acc = nil
+      found = false
       each do |x|
-        if skip
-          skip = false
-        else
+        if found
           acc = yield(acc, x)
+        else
+          acc = x
+          found = true
         end
       end
       acc
@@ -621,13 +625,15 @@ module Enumerable
 
   def reduce
     if block_given?
-      acc = first
-      skip = true
+      # one walk with a flag, as inject
+      acc = nil
+      found = false
       each do |x|
-        if skip
-          skip = false
-        else
+        if found
           acc = yield(acc, x)
+        else
+          acc = x
+          found = true
         end
       end
       acc

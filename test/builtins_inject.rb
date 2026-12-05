@@ -1,10 +1,9 @@
 # Enumerable#inject / #reduce's block form (0-arg arity only) is a Ruby
-# definition in builtins/enumerable.rb, written as `acc = first; skip =
-# true; each { ... }` rather than `acc = nil`, the same accumulator idiom
-# min_by/max_by/minmax_by use (a `nil`-seeded local would make `acc` poly,
-# #4567). inject and reduce are two independent definitions, not one
-# canonicalized to the other, the way a user class's own override of just
-# one name leaves the other on Enumerable.
+# definition in builtins/enumerable.rb: one walk with a `found` flag, as
+# min_by takes its first element, so `acc` keeps its nullable scalar type
+# (sp_oint, not poly: #4567). inject and reduce are two independent
+# definitions, not one canonicalized to the other, the way a user class's
+# own override of just one name leaves the other on Enumerable.
 #
 # The seeded form (`inject(seed) { }`), the symbol forms (`inject(:+)`,
 # `inject(seed, :+)`) and the bare argless call all have no parameter here
