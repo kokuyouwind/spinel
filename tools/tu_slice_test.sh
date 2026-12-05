@@ -149,6 +149,22 @@ else
   GATE_CACHE=0 "$slicer" cc $cc -I"$tmp" -c "$tmp/m.c" -o "$tmp/d.o" || bad "cc mode: GATE_CACHE=0 failed"
   [ "$(tail -1 "$tmp/log")" = uncached ] || bad "cc mode: GATE_CACHE=0 used the cache"
 fi
+# With the caller's fingerprint of the headers ($TU_SLICE_FP), the same text
+# under the same fingerprint is a copy without preprocessing, at any -O level;
+# under another fingerprint the kept declarations decide again.
+fp1=$(printf '%064d' 1); fp2=$(printf '%064d' 2)
+rm -rf "$tmp/cache"; : > "$tmp/log"
+printf '%s\n' "$used" > "$tmp/h.h"
+TU_SLICE_FP=$fp1 "$slicer" cc $cc -I"$tmp" -c "$tmp/m.c" -o "$tmp/e.o" || bad "cc mode: the compile under a fingerprint failed"
+TU_SLICE_FP=$fp1 "$slicer" cc $cc -I"$tmp" -c "$tmp/m.c" -o "$tmp/f.o" || bad "cc mode: the second compile under a fingerprint failed"
+cmp -s "$tmp/e.o" "$tmp/f.o" || bad "cc mode: the object reused under a fingerprint differs"
+printf 'static int used(int x) { return x + 5; }\n' > "$tmp/h.h"
+TU_SLICE_FP=$fp2 "$slicer" cc $cc -I"$tmp" -c "$tmp/m.c" -o "$tmp/g.o" || bad "cc mode: the compile under a new fingerprint failed"
+cmp -s "$tmp/e.o" "$tmp/g.o" && bad "cc mode: a changed callee under a new fingerprint reused the object"
+printf '%s\n' "$main" | sed 's/$/ /' > "$tmp/m2.c"; { printf '#include "h.h"\n'; cat "$tmp/m2.c"; } > "$tmp/m.c"
+TU_SLICE_FP=$fp2 "$slicer" cc $cc -I"$tmp" -c "$tmp/m.c" -o "$tmp/i.o" || bad "cc mode: the compile of a changed text failed"
+[ "$(tr '\n' ' ' < "$tmp/log")" = "miss same miss miss " ] || [ "$(tr '\n' ' ' < "$tmp/log")" = "miss same miss hit " ] ||
+  bad "cc mode: expected miss same miss and a miss or hit, got $(tr '\n' ' ' < "$tmp/log")"
 unset OBJ_CACHE_DIR TU_SLICE_LOG
 
 # The corpus programs: the kept declarations compile to the same object.

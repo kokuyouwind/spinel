@@ -3294,7 +3294,9 @@ $(TU_SLICE): tools/tu_slice.c
 	$(CC) $(CFLAGS) $< -o $$d/$(@F) && mv $$d/$(@F) $@
 # The compiler's identity for the cache key, read once here, not per test.
 export TU_SLICE_CC_ID := $(CC_VERSION) $(shell $(CC) -dumpmachine 2>/dev/null)
-TEST_CC_C = $(if $(TU_SLICE),$(TU_SLICE) cc )$(CC)
+# TU_SLICE_FP is the fingerprint of what a test compile reads besides its C:
+# with it the wrapper finds the object of an unchanged test without preprocessing.
+TEST_CC_C = $(if $(TU_SLICE),TU_SLICE_FP="$(RESULT_CACHE_FP)" $(TU_SLICE) cc )$(CC)
 # tu-slice-test: the key's rules on small C files, then every 500th program
 # of the corpus compiled twice, from its whole C and from the declarations
 # the key covers, to the same object. TU_SLICE_TEST_PROGS names other programs

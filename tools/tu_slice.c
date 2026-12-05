@@ -56,7 +56,13 @@
  * flag ties the object to this machine or adds an output (-march=native, -g,
  * -MD, coverage), under gcc at -O0, or when the input cannot be sliced. Entries are gzip files
  * in $OBJ_CACHE_DIR (build/obj-cache), written by rename. $TU_SLICE_LOG
- * names a file that gets one word per compile: hit, miss or uncached.
+ * names a file that gets one word per compile: same, hit, miss or uncached.
+ *
+ * $TU_SLICE_FP, when the caller sets it, is its fingerprint of every file
+ * the compile can read besides SRC. The key of each compile is remembered
+ * under (SRC's text, the fingerprint, the command), so a compile of the same
+ * text under the same fingerprint copies the object without preprocessing
+ * (same). With it gcc at -O0 is cached too, under that exact key alone.
  */
 #include <ctype.h>
 #include <dirent.h>
@@ -662,6 +668,58 @@ static int ends_with(const char *s, const char *suffix) {
   return n >= m && !strcmp(s + n - m, suffix);
 }
 
+/* the object cache: DIR/<key>.gz is an object, DIR/<key>.same names the key
+ * of the object the same text compiled to */
+static int fetch(const char *dir, const char *hex, const char *out) {
+  char path[4096];
+  if (snprintf(path, sizeof path, "%s/%s.gz", dir, hex) >= (int)sizeof path) return 0;
+  int in = open(path, O_RDONLY);
+  if (in < 0) return 0;
+  int o = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  char *gunzip[] = { "gzip", "-dc", 0 };
+  int ok = o >= 0 && run(gunzip, in, o) == 0;
+  close(in); if (o >= 0) close(o);
+  if (ok) utimes(path, 0);
+  return ok;
+}
+
+static void store(const char *dir, const char *hex, const char *obj) {
+  char path[4096], tmp[4096];
+  if (snprintf(path, sizeof path, "%s/%s.gz", dir, hex) >= (int)sizeof path ||
+      snprintf(tmp, sizeof tmp, "%s/.tmp.%ld.%s", dir, (long)getpid(), hex) >= (int)sizeof tmp) return;
+  mkdir(dir, 0777);
+  int in = open(obj, O_RDONLY);
+  int o = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  char *gz[] = { "gzip", "-1", "-c", 0 };
+  if (in >= 0 && o >= 0 && run(gz, in, o) == 0 && close(o) == 0) rename(tmp, path);
+  else { if (o >= 0) close(o); unlink(tmp); }
+  if (in >= 0) close(in);
+}
+
+static int alias_read(const char *dir, const char *same, char hex[65]) {
+  char path[4096];
+  if (snprintf(path, sizeof path, "%s/%s.same", dir, same) >= (int)sizeof path) return 0;
+  FILE *f = fopen(path, "r");
+  if (!f) return 0;
+  int ok = fread(hex, 1, 64, f) == 64;
+  fclose(f);
+  hex[64] = 0;
+  for (int i = 0; ok && i < 64; i++) ok = (hex[i] >= '0' && hex[i] <= '9') || (hex[i] >= 'a' && hex[i] <= 'f');
+  if (ok) utimes(path, 0);
+  return ok;
+}
+
+static void alias_write(const char *dir, const char *same, const char *hex) {
+  char path[4096], tmp[4096];
+  if (snprintf(path, sizeof path, "%s/%s.same", dir, same) >= (int)sizeof path ||
+      snprintf(tmp, sizeof tmp, "%s/.tmp.%ld.%s.same", dir, (long)getpid(), same) >= (int)sizeof tmp) return;
+  mkdir(dir, 0777);
+  FILE *f = fopen(tmp, "w");
+  if (!f) return;
+  int ok = fwrite(hex, 1, 64, f) == 64;
+  if (fclose(f) == 0 && ok) rename(tmp, path); else unlink(tmp);
+}
+
 static int cc_mode(int argc, char **argv) {
   const char *off = getenv("GATE_CACHE");
   const char *src = 0, *out = 0, *opt = "-O0";
@@ -696,10 +754,6 @@ static int cc_mode(int argc, char **argv) {
     ccid = ccid_own;
   }
   if (!eargv || !ccid || uname(&un) != 0) { execvp(argv[0], argv); return 127; }
-  /* gcc at -O0 emits every static function of the headers, called or not,
-   * so the kept declarations do not decide its object. clang at -O0 emits
-   * the ones that are called. */
-  if (!strcmp(opt, "-O0") && !strstr(ccid, "clang")) { note("uncached"); execvp(argv[0], argv); return 127; }
   ident_cap += strlen(ccid) + sizeof un;
   char *ident = malloc(ident_cap);
   if (!ident) { execvp(argv[0], argv); return 127; }
@@ -720,35 +774,49 @@ static int cc_mode(int argc, char **argv) {
   }
   eargv[en++] = "-E"; eargv[en] = 0;
 
-  size_t len; char *text = capture(eargv, &len);
-  char hex[65];
-  if (!text || !try_slice(text, len, ident, hex)) { note("uncached"); execvp(argv[0], argv); return 127; }
-
   const char *dir = getenv("OBJ_CACHE_DIR");
   if (!dir || !*dir) dir = "build/obj-cache";
-  size_t plen = strlen(dir) + 128;
-  char *path = malloc(plen), *tmp = malloc(plen);
-  if (!path || !tmp) { execvp(argv[0], argv); return 127; }
-  snprintf(path, plen, "%s/%s.gz", dir, hex);
-  int in = open(path, O_RDONLY);
-  if (in >= 0) {
-    int o = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    char *gunzip[] = { "gzip", "-dc", 0 };
-    int ok = o >= 0 && run(gunzip, in, o) == 0;
-    close(in); if (o >= 0) close(o);
-    if (ok) { utimes(path, 0); note("hit"); return 0; }
+
+  /* The same C under the same headers: $TU_SLICE_FP is the caller's
+   * fingerprint of every file the compile can read besides SRC (the
+   * Makefile's RESULT_CACHE_FP). The key of the last compile of this text
+   * is kept under it, so a run that changed nothing does not preprocess. */
+  char same[65] = "", hex[65] = "";
+  const char *fp = getenv("TU_SLICE_FP");
+  if (fp && strlen(fp) >= 64) {
+    FILE *f = fopen(src, "rb");
+    size_t n = 0; char *body = f ? read_all(f, &n) : 0;
+    if (f) fclose(f);
+    if (body) {
+      Sha h; sha_init(&h);
+      sha_add(&h, "same 1\n", 7); sha_add(&h, ident, ident_len);
+      sha_add(&h, fp, strlen(fp)); sha_add(&h, "\n", 1); sha_add(&h, body, n);
+      sha_hex(&h, same); free(body);
+      if (alias_read(dir, same, hex) && fetch(dir, hex, out)) { note("same"); return 0; }
+    }
+  }
+
+  /* gcc at -O0 emits every static function of the headers, called or not,
+   * so the kept declarations do not decide its object. clang at -O0 emits
+   * the ones that are called. Such an object is kept under the text's own key. */
+  int sliced = strcmp(opt, "-O0") || strstr(ccid, "clang");
+  if (sliced) {
+    size_t len; char *text = capture(eargv, &len);
+    sliced = text && try_slice(text, len, ident, hex);
+  }
+  if (!sliced) {
+    if (!*same) { note("uncached"); execvp(argv[0], argv); return 127; }
+    memcpy(hex, same, 65);
+  }
+  if (fetch(dir, hex, out)) {
+    if (*same) alias_write(dir, same, hex);
+    note("hit"); return 0;
   }
   note("miss");
   int rc = run(argv, -1, -1);
   if (rc != 0) return rc;
-  mkdir(dir, 0777);
-  snprintf(tmp, plen, "%s/.tmp.%ld.%s", dir, (long)getpid(), hex);
-  in = open(out, O_RDONLY);
-  int o = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-  char *gz[] = { "gzip", "-1", "-c", 0 };
-  if (in >= 0 && o >= 0 && run(gz, in, o) == 0 && close(o) == 0) rename(tmp, path);
-  else { if (o >= 0) close(o); unlink(tmp); }
-  if (in >= 0) close(in);
+  store(dir, hex, out);
+  if (*same) alias_write(dir, same, hex);
   return 0;
 }
 
