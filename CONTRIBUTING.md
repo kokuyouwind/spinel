@@ -15,7 +15,9 @@ grep -E 'Tests:|scale-test|gate:' gate.log
 ```
 
 The gate does not compile and run again a program whose C has not changed
-since a passing run; `make gate-full` runs everything.
+since a passing run; `make gate-full` runs everything. After a merge of
+`master` it runs every program again, and compiles again only those whose C
+uses a part of the runtime headers that the merge changed.
 
 **For the fastest `make gate` runs, gate several branches as one batch.**
 Base them on the same `master` commit and gate them one after another in the

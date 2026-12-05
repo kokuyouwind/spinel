@@ -498,6 +498,7 @@ test: lib/spinel_rt_responds_generated.h $(SPINEL_TIMEOUT) cext-header-test cext
 # The actual run. rbs-test golden-checks the RBS extractor (cheap, C-only).
 # rbs-seed-test checks the seeds actually reach the analyzer (incl. nested
 # classes, #1417).
+test-run: tu-slice-test
 test-run: int-min-test timing-test signal-default-test source-marker-test magic-comment-test rbs-test rbs-seed-test inline-rbs-test re-lit-test value-pos-test value-edges-check implied-calls-check implied-calls-test node-kinds-check package-facts-check reject-test cli-opts-test link-names-test reach-test defer-refusals-test check-stores-test backtrace-test gc-minor-test gc-phases-test gc-stress-test gc-none-test no-bigint-test no-alloc-report-test gc-nogc-poll-test threaded-render-test gc-locality-test byref-capture-test thread-puts-test ext-test ext-cruby-test test-corpus-summary
 
 # The test/*.rb corpus (and the bundled packages') on its own, without the
@@ -3276,6 +3277,33 @@ RESULT_CACHE_FP = $(if $(filter 0,$(GATE_CACHE)),off,$(eval RESULT_CACHE_FP := $
 # TEST_LD=lld selects LLD for the generated test executables on Linux.
 # Keep the driver default for normal runs and pass the selector only at link.
 TEST_LDFLAGS = $(LDFLAGS)$(if $(TEST_LD), -fuse-ld=$(TEST_LD))
+# The object cache (tools/tu_slice.c). The result cache above answers only
+# while every runtime header and both archives are byte for byte what they
+# were, and master changes one of them several times an hour, so a gate after
+# `git merge origin/master` compiles the whole corpus again. Most of those
+# compiles produce the object they produced before: a program uses a small
+# part of lib/spinel_rt.h. build/tu-slice keys each object on the
+# declarations its program's code reaches, so a runtime change recompiles
+# the programs that use what changed, and the rest are linked against the new
+# runtime and run without a compile. Nothing about the run is reused.
+# It needs fork and exec, so native Windows compiles every program.
+TU_SLICE := $(if $(filter Windows_NT,$(OS))$(findstring -w64-mingw32-,$(CC)),,build/tu-slice)
+$(TU_SLICE): tools/tu_slice.c
+	@mkdir -p $(@D)
+	@d=$@.tmp.$$$$; trap 'rm -rf $$d' 0; mkdir $$d && \
+	$(CC) $(CFLAGS) $< -o $$d/$(@F) && mv $$d/$(@F) $@
+# The compiler's identity for the cache key, read once here, not per test.
+export TU_SLICE_CC_ID := $(CC_VERSION) $(shell $(CC) -dumpmachine 2>/dev/null)
+TEST_CC_C = $(if $(TU_SLICE),$(TU_SLICE) cc )$(CC)
+# tu-slice-test: the key's rules on small C files, then every 500th program
+# of the corpus compiled twice, from its whole C and from the declarations
+# the key covers, to the same object. TU_SLICE_TEST_PROGS names other programs
+# (`make tu-slice-test TU_SLICE_TEST_PROGS="$(ls test/*.rb)"` compares them all).
+TU_SLICE_TEST_PROGS ?= $(foreach i,$(shell seq 1 500 $(words $(sort $(wildcard test/*.rb)))),$(word $(i),$(sort $(wildcard test/*.rb))))
+.PHONY: tu-slice-test
+tu-slice-test: $(SPINEL) lib/spinel_rt_responds_generated.h $(TU_SLICE)
+	@if [ -z "$(TU_SLICE)" ]; then echo "tu-slice-test: skipped (no object cache on this host)"; else \
+	  sh tools/tu_slice_test.sh $(TU_SLICE) $(SPINEL) $(NPROC) $(CC) $(CFLAGS) $(SP_OV_DEFINE) -Werror $(TEST_WARN_SUPPRESS) $(SEC_FLAGS) -Ilib -- $(TU_SLICE_TEST_PROGS); fi
 define RUN_ONE_TEST
 @mkdir -p $(TEST_RESULT_DIR)
 @# Raise the descriptor soft limit toward the hard one, best effort. A test
@@ -3357,10 +3385,10 @@ perl tools/test_c_metadata.pl < "$$cfile" > "$$tmpdir/cmeta" && \
   fi; \
   if [ $$hit = 1 ]; then \
     :; \
-  elif [ -n "$(TEST_SINGLE_INVOKE)" ]; then \
+  elif [ -n "$(TEST_SINGLE_INVOKE)" ] && [ -z "$(TU_SLICE)" ]; then \
     $(CC) $(CFLAGS) $$bigopt $(SP_OV_DEFINE) $$mtdef -Werror $(TEST_WARN_SUPPRESS) $(SEC_FLAGS) $$pchuse -Ilib $$cextinc "$$cfile" $$natobjs $$rtlib $(TEST_LDFLAGS) $(PLATFORM_LIBS) -lm $$mtld $$xlibs $(GC_FLAGS) -o "$$bin" 2>>"$$tmpdir/ccerr"; \
   else \
-    $(CC) $(CFLAGS) $$bigopt $(SP_OV_DEFINE) $$mtdef -Werror $(TEST_WARN_SUPPRESS) $(SEC_FLAGS) $$pchuse -Ilib $$cextinc -c "$$cfile" -o "$$cfile.o" 2>>"$$tmpdir/ccerr" && \
+    $(TEST_CC_C) $(CFLAGS) $$bigopt $(SP_OV_DEFINE) $$mtdef -Werror $(TEST_WARN_SUPPRESS) $(SEC_FLAGS) $$pchuse -Ilib $$cextinc -c "$$cfile" -o "$$cfile.o" 2>>"$$tmpdir/ccerr" && \
     $(CC) $(CFLAGS) "$$cfile.o" $$natobjs $$rtlib $(TEST_LDFLAGS) $(PLATFORM_LIBS) -lm $$mtld $$xlibs $(GC_FLAGS) -o "$$bin" 2>>"$$tmpdir/ccerr"; \
   fi; }; \
 built=$$?; \
@@ -3411,17 +3439,18 @@ endef
 # Per-package test rules (one pattern rule per bundled package: GNU Make
 # patterns allow a single %, so the package name is fixed per rule).
 define PKG_TEST_RULE
-$(TEST_RESULT_DIR)/pkg.$(1).%.ok: packages/$(1)/test/%.rb $$(SP_RT_LIB) $$(SP_RT_MT_LIB) $$(BUNDLED_NATIVE_OBJS) $$(BUNDLED_NATIVE_MT_OBJS) $$(BUNDLED_CEXT_STAMPS) $$(TEST_PCHS) | $$(SPINEL) $$(SPINEL_TIMEOUT)
+$(TEST_RESULT_DIR)/pkg.$(1).%.ok: packages/$(1)/test/%.rb $$(SP_RT_LIB) $$(SP_RT_MT_LIB) $$(BUNDLED_NATIVE_OBJS) $$(BUNDLED_NATIVE_MT_OBJS) $$(BUNDLED_CEXT_STAMPS) $$(TEST_PCHS) | $$(SPINEL) $$(SPINEL_TIMEOUT) $$(TU_SLICE)
 	$$(RUN_ONE_TEST)
 endef
 $(foreach d,$(wildcard packages/*/test),$(eval $(call PKG_TEST_RULE,$(patsubst packages/%/test,%,$(d)))))
 
-$(TEST_RESULT_DIR)/%.ok: test/%.rb $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_NOGC_LIB) $(SP_RT_MT_NOGC_LIB) $(BUNDLED_NATIVE_OBJS) $(BUNDLED_NATIVE_MT_OBJS) $(TEST_PCHS) | $(SPINEL) $(SPINEL_TIMEOUT)
+$(TEST_RESULT_DIR)/%.ok: test/%.rb $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_NOGC_LIB) $(SP_RT_MT_NOGC_LIB) $(BUNDLED_NATIVE_OBJS) $(BUNDLED_NATIVE_MT_OBJS) $(TEST_PCHS) | $(SPINEL) $(SPINEL_TIMEOUT) $(TU_SLICE)
 	$(RUN_ONE_TEST)
 
 clean-test-results:
 	@rm -rf $(TEST_RESULT_DIR)
 	@tools/result_cache.sh prune
+	@if [ -n "$(TU_SLICE)" ] && [ -x "$(TU_SLICE)" ]; then $(TU_SLICE) prune; fi
 
 # ---- Expected-output regeneration ----
 # Snapshot each test's reference Ruby output so the test target uses the file
