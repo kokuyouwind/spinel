@@ -3297,6 +3297,17 @@ export TU_SLICE_CC_ID := $(CC_VERSION) $(shell $(CC) -dumpmachine 2>/dev/null)
 # TU_SLICE_FP is the fingerprint of what a test compile reads besides its C:
 # with it the wrapper finds the object of an unchanged test without preprocessing.
 TEST_CC_C = $(if $(TU_SLICE),TU_SLICE_FP="$(RESULT_CACHE_FP)" $(TU_SLICE) cc )$(CC)
+# One process answers a program's result-cache question (its key, and whether
+# that key has a stored pass): the wrapper where there is one, else the shell.
+RESULT_LOOKUP = $(if $(TU_SLICE),$(TU_SLICE) result-lookup,tools/result_cache.sh lookup)
+# result-key-test: the wrapper's result-cache key against result_cache.sh's,
+# which defines it, on every 20th program (RESULT_KEY_TEST_PROGS names others).
+RESULT_KEY_TEST_ALL = $(sort $(wildcard test/*.rb test/share/*.rb packages/*/test/*.rb))
+RESULT_KEY_TEST_PROGS ?= $(foreach i,$(shell seq 1 20 $(words $(RESULT_KEY_TEST_ALL))),$(word $(i),$(RESULT_KEY_TEST_ALL)))
+.PHONY: result-key-test
+result-key-test: $(TU_SLICE)
+	@if [ -z "$(TU_SLICE)" ]; then echo "result-key-test: skipped (no wrapper on this host)"; else \
+	  sh tools/result_key_test.sh $(TU_SLICE) $(NPROC) $(RESULT_KEY_TEST_PROGS); fi
 # tu-slice-test: the key's rules on small C files, then every 500th program
 # of the corpus compiled twice, from its whole C and from the declarations
 # the key covers, to the same object. TU_SLICE_TEST_PROGS names other programs
@@ -3376,12 +3387,12 @@ perl tools/test_c_metadata.pl < "$$cfile" > "$$tmpdir/cmeta" && \
     esac; \
   done; \
   if [ $$cacheable = 1 ] && [ -f "$<.expected" ]; then \
-    ckey=$$(RC_CC="$(CC)" tools/result_cache.sh key "$<" "$$cfile" \
+    $(RESULT_LOOKUP) "$$tmpdir/ckey" "$$tmpdir/chit" "$<" "$$cfile" \
       "$(RESULT_CACHE_FP)|$(RESULT_CACHE_HARNESS)|$(CC)|$(TEST_SINGLE_INVOKE)|$(CFLAGS) $$bigopt $(SP_OV_DEFINE) $$mtdef -Werror $(TEST_WARN_SUPPRESS) $(SEC_FLAGS) $$pchuse -Ilib|$$natobjs $$rtlib $(TEST_LDFLAGS) $(PLATFORM_LIBS) -lm $$mtld $$xlibs $(GC_FLAGS)|$(TIMEOUT10)" \
-      "$<.expected" "$<.err.expected" "$<.args" "$<.stdin"); \
-    if [ -n "$$ckey" ]; then \
-      if tools/result_cache.sh get "$$ckey" 2>/dev/null | grep -qx PASS; then hit=1; \
-      elif tools/result_cache.sh claim "$$ckey"; then own=1; \
+      "$<.expected" "$<.err.expected" "$<.args" "$<.stdin" 2>/dev/null && hit=1; \
+    if [ -f "$$tmpdir/ckey" ]; then read -r ckey < "$$tmpdir/ckey"; fi; \
+    if [ -n "$$ckey" ] && [ $$hit = 0 ]; then \
+      if tools/result_cache.sh claim "$$ckey"; then own=1; \
       elif tools/result_cache.sh await "$$ckey" 2>/dev/null | grep -qx PASS; then hit=1; fi; \
     fi; \
   fi; \

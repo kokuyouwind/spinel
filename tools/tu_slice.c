@@ -837,9 +837,189 @@ static int prune_mode(int days) {
   return 0;
 }
 
+/* ---- the result cache's key (tools/result_cache.sh `lookup`, in one process) ----
+ * A gate over an unchanged tree asks for one key per program and does nothing
+ * else for most of them. As shell that is some twenty processes a program (the
+ * scans below, a hasher per file, the lookup); here it is one. The rules are
+ * result_cache.sh's, where they are explained, and the keys are the same
+ * keys: `make result-key-test` compares the two on every program. */
+static const char *const NC_WORDS[] = {
+  "Time", "Process", "Benchmark", "Timeout", "Date", "DateTime", "clock_gettime", "sleep", "ENV", "Etc",
+  "getenv", "isatty", "tty", "console", "winsize", "rand", "srand", "Random", "SecureRandom", "shuffle",
+  "sample", "Thread", "Queue", "SizedQueue", "Mutex", "Monitor", "ConditionVariable", "Ractor", "fork",
+  "spawn", "system", "exec", "popen", "Open3", "Signal", "trap", "wait_readable", "wait_writable",
+  "io_wait", "scheduler", "File", "IO", "Dir", "FileUtils", "Pathname", "__dir__", "Tempfile", "Tmpdir",
+  "ARGF", "DATA", "GC", "ObjectSpace", "WeakRef", "WeakMap", "define_finalizer", "Socket", "TCPServer",
+  "TCPSocket", "UDPSocket", "UNIXSocket", "UNIXServer", "Addrinfo", "Net", "OpenSSL", "Resolv", 0 };
+static int rc_word(int c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+static int rc_space(int c) { return c == ' ' || (c >= 9 && c <= 13); }
+static int rc_at(const char *p, int n, int i, const char *lit) {
+  int k = (int)strlen(lit);
+  return i + k <= n && !memcmp(p + i, lit, (size_t)k);
+}
+/* 1 when the line p[0..n) opts its program out of the cache. */
+static int rc_nocache_line(const char *p, int n) {
+  if (rc_at(p, n, 0, "# spinel: no-cache")) return 1;
+  int i = 0;
+  while (i < n && rc_space((unsigned char)p[i])) i++;
+  if (i < n && p[i] == '#') return 0;
+  for (i = 0; i < n; i++) {
+    unsigned char c = (unsigned char)p[i];
+    if (rc_word(c) && (i == 0 || !rc_word((unsigned char)p[i - 1]))) {
+      int j = i;
+      while (j < n && rc_word((unsigned char)p[j])) j++;
+      if (in_list(NC_WORDS, p + i, j - i)) return 1;
+    }
+    if (c == '`' || rc_at(p, n, i, "$$") || rc_at(p, n, i, "%x") || rc_at(p, n, i, "_nonblock")) return 1;
+    if ((rc_at(p, n, i, "load") || rc_at(p, n, i, "open")) && i + 4 < n && (p[i + 4] == ' ' || p[i + 4] == '(') &&
+        (i == 0 || !(p[i - 1] == '.' || rc_word((unsigned char)p[i - 1])))) return 1;
+  }
+  return 0;
+}
+/* The `kind:path` of a require on the line, as a fresh string; else 0. */
+static char *rc_require(const char *p, int n) {
+  static const char *const KINDS[] = { "require_relative", "require", "load", 0 };
+  int i = 0;
+  while (i < n && rc_space((unsigned char)p[i])) i++;
+  for (int k = 0; KINDS[k]; k++) {
+    if (!rc_at(p, n, i, KINDS[k])) continue;
+    int j = i + (int)strlen(KINDS[k]);
+    while (j < n && (rc_space((unsigned char)p[j]) || p[j] == '(')) j++;
+    if (j >= n || (p[j] != '"' && p[j] != '\'')) continue;
+    int a = ++j;
+    while (j < n && p[j] != '"' && p[j] != '\'') j++;
+    if (j >= n || j == a) continue;
+    char *r = malloc(strlen(KINDS[k]) + (size_t)(j - a) + 2);
+    if (!r) die("out of memory");
+    sprintf(r, "%s:%.*s", KINDS[k], j - a, p + a);
+    return r;
+  }
+  return 0;
+}
+static int rc_is_file(const char *path) {
+  struct stat st;
+  return stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+static char *rc_read(const char *path, size_t *len) {
+  FILE *f = fopen(path, "rb");
+  if (!f) return 0;
+  char *b = read_all(f, len);
+  fclose(f);
+  return b;
+}
+/* 1 when SRC, or a local file it requires, however indirectly, opts out. A
+ * path that resolves to no file here is a package's own code, in the C. */
+static int rc_nocache(const char *src) {
+  char *todo[512]; int ntodo = 0, done = 0, n = 0;
+  todo[ntodo++] = strdup(src);
+  while (done < ntodo) {
+    const char *f = todo[done++];
+    int seen = 0;
+    for (int i = 0; i < done - 1 && !seen; i++) seen = !strcmp(todo[i], f);
+    if (seen) continue;
+    if (++n > 200) return 1;                 /* a require web this big: just run it */
+    size_t len; char *text = rc_read(f, &len);
+    if (!text) continue;
+    const char *slash = strrchr(f, '/');
+    int dirlen = slash ? (slash == f ? 1 : (int)(slash - f)) : 1;
+    const char *dir = slash ? f : ".";
+    for (size_t a = 0; a < len; ) {
+      size_t b = a;
+      while (b < len && text[b] != '\n') b++;
+      if (rc_nocache_line(text + a, (int)(b - a))) return 1;
+      char *req = rc_require(text + a, (int)(b - a));
+      /* The shell this mirrors splits the list on blanks, so a path holding
+       * one is looked up as its pieces: kept, for the keys to stay the same. */
+      for (char *w = req ? strtok(req, " \t\n") : 0; w; w = strtok(0, " \t\n")) {
+        const char *colon = strchr(w, ':'), *p = colon ? colon + 1 : w;
+        /* a bare `require "x"` searches the load path (test/ in the corpus),
+         * not the requiring file's directory */
+        int bare = !strncmp(w, "require:", 8) && w[8] != '.';
+        char *c = malloc((size_t)dirlen + strlen(p) + 8);
+        if (!c) die("out of memory");
+        for (int rb = 0; rb < 2; rb++) {
+          if (bare) sprintf(c, "test/%s%s", p, rb ? ".rb" : "");
+          else sprintf(c, "%.*s/%s%s", dirlen, dir, p, rb ? ".rb" : "");
+          if (rc_is_file(c)) { if (ntodo < 512) todo[ntodo++] = strdup(c); break; }
+        }
+        free(c);
+      }
+      free(req);
+      a = b + 1;
+    }
+    free(text);
+  }
+  return 0;
+}
+static int rc_file_hex(const char *path, char hex[65]) {
+  size_t len; char *text = rc_read(path, &len);
+  if (!text) return 0;
+  Sha s; sha_init(&s); sha_add(&s, text, len); sha_hex(&s, hex);
+  free(text);
+  return 1;
+}
+/* key SRC CFILE IDENT [SIDECAR...]: 1 and the key, or 0 when not cached. */
+static int rc_key(int argc, char **argv, char hex[65]) {
+  const char *off = getenv("GATE_CACHE");
+  if (argc < 3 || (off && !strcmp(off, "0"))) return 0;
+  const char *src = argv[0], *cfile = argv[1], *ident = argv[2];
+  if (!rc_is_file(src) || !rc_is_file(cfile)) return 0;
+  /* IDENT starts with the fingerprint; one that failed to compute would key
+   * every program on its C alone, so no key at all then */
+  size_t fp = strcspn(ident, "|");
+  if (fp != 64 || strspn(ident, "0123456789abcdef") < 64) return 0;
+  if (rc_nocache(src)) return 0;
+  Sha s; sha_init(&s); char h[65];
+  sha_add(&s, "format 1\n", 9);
+  sha_add(&s, ident, strlen(ident)); sha_add(&s, "\n", 1);
+  for (int i = 0; i < 2; i++) {
+    if (!rc_file_hex(argv[i ? 0 : 1], h)) return 0;
+    sha_add(&s, h, 64); sha_add(&s, "\n", 1);
+  }
+  for (int i = 3; i < argc; i++) {
+    if (rc_is_file(argv[i])) {
+      /* a name the hashers print escaped has no one spelling: not cached */
+      if (strpbrk(argv[i], "\\\n\r") || !rc_file_hex(argv[i], h)) return 0;
+      sha_add(&s, h, 64); sha_add(&s, "  ", 2);
+    } else sha_add(&s, "absent ", 7);
+    sha_add(&s, argv[i], strlen(argv[i])); sha_add(&s, "\n", 1);
+  }
+  sha_hex(&s, hex);
+  return 1;
+}
+static int rc_write_line(const char *path, const char *line, size_t len) {
+  FILE *f = fopen(path, "wb");
+  if (!f) return 0;
+  int ok = fwrite(line, 1, len, f) == len && fputc('\n', f) != EOF;
+  return fclose(f) == 0 && ok;
+}
+/* lookup KEY_OUT RESULT_OUT SRC CFILE IDENT [SIDECAR...]: 0 on a stored pass. */
+static int rc_lookup(int argc, char **argv) {
+  char hex[65], path[4096];
+  if (argc < 5 || !rc_key(argc - 2, argv + 2, hex)) return 1;
+  if (!rc_write_line(argv[0], hex, 64)) return 1;
+  const char *dir = getenv("RESULT_CACHE_DIR");
+  if (snprintf(path, sizeof path, "%s/%s", dir && *dir ? dir : "build/result-cache", hex) >= (int)sizeof path) return 1;
+  size_t len; char *hit = rc_read(path, &len);
+  if (!hit) return 1;
+  utimes(path, 0);                           /* used: prune counts from here */
+  if (len > 0 && hit[len - 1] == '\n') len--;
+  if (memchr(hit, '\n', len) || len < 4 || memcmp(hit, "PASS", 4) || (len > 4 && (hit[4] != '\t' || len == 5))) return 1;
+  return rc_write_line(argv[1], hit, len) ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
   if (argc >= 3 && !strcmp(argv[1], "cc")) return cc_mode(argc - 2, argv + 2);
   if (argc >= 2 && !strcmp(argv[1], "prune")) return prune_mode(argc >= 3 ? atoi(argv[2]) : 14);
+  if (argc >= 2 && !strcmp(argv[1], "result-lookup")) return rc_lookup(argc - 2, argv + 2);
+  if (argc >= 2 && !strcmp(argv[1], "result-key")) {
+    char hex[65];
+    if (!rc_key(argc - 2, argv + 2, hex)) return 1;
+    puts(hex);
+    return 0;
+  }
   const char *emit = 0, *ident = "";
   int ok = argc >= 2 && !strcmp(argv[1], "key");
   for (int i = 2; ok && i < argc; i++) {
@@ -852,7 +1032,9 @@ int main(int argc, char **argv) {
   if (!ok) {
     fprintf(stderr, "usage: tu_slice cc CC ARG... -c SRC.c -o OUT.o\n"
                     "       tu_slice key [--ident STR] [--counter-prefix P]... [--emit OUT.i] [--stats] < preprocessed.i\n"
-                    "       tu_slice prune [DAYS]\n");
+                    "       tu_slice prune [DAYS]\n"
+                    "       tu_slice result-key SRC CFILE IDENT [SIDECAR]...\n"
+                    "       tu_slice result-lookup KEY_OUT RESULT_OUT SRC CFILE IDENT [SIDECAR]...\n");
     return 2;
   }
   size_t len; char *src = read_all(stdin, &len);
