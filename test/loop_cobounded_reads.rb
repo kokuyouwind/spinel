@@ -265,7 +265,7 @@ p ei_rebind([1, 2], [10, 20], Array.new(3000, 1))
 def each_rebind(a, c) = (s = 0; a.each { |x| a = c; s += x; break if x == 9 }; s)
 def reverse_rebind(a, c) = (s = 0; a.reverse_each { |x| a = c; s += x }; s)
 p each_rebind([1, 2, 9, 4], Array.new(3000, 1)), Rebind.new([1, 2], Array.new(3000, 1)).er
-p reverse_rebind([1, 2], Array.new(3000, 1))
+p reverse_rebind([1, 2], Array.new(3000, 100))
 r = Rebind.new([1, 2], Array.new(3000, 1))
 p r.ey { |x| r.swap; x }
 
