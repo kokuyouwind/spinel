@@ -2976,16 +2976,27 @@ gate-nightly:
 # on a second machine beside the CI lanes). A plain `make gate` runs it.
 GATE_RUBYSPEC ?= 1
 gate-legs: $(if $(filter 0,$(GATE_RUBYSPEC)),,gate-rubyspec) gate-test gate-bench gate-optcarrot gate-rubyboy gate-compile-time gate-pkg-ondemand gate-props gate-method-table gate-mcu-defines
+# The corpus legs' C compiler. Under make's default CC (cc), they compile
+# with clang when clang builds a program here: a test's C took 1 min 9 s at
+# clang -O0 for 806 tests where gcc -O1 took 3 min 2 s (4 CPUs, 2026-12-17),
+# most of it gcc generating code for spinel_rt.h's statics that clang -O0
+# leaves out. The compiler, the runtime and every other leg keep CC, so the
+# shipped build is the same. A CC given on the command line or in the
+# environment keeps the corpus on that compiler; GATE_TEST_CC=cc keeps it
+# on cc. The probe links with UBSan, which the corpus leg's cext-header-test
+# needs: a clang installed without its runtime libraries leaves cc in place.
+GATE_TEST_CC ?= $(if $(filter default,$(CC_ORIGIN)),$(shell printf 'int main(void){return 0;}\n' | clang -fsanitize=undefined -x c - -o /dev/null >/dev/null 2>&1 && echo clang))
+GATE_TEST_CC_ARG = $(if $(GATE_TEST_CC),CC=$(GATE_TEST_CC))
 # The corpus leg's C optimization level: -O1 under gcc, -O0 under clang, as
 # the CI lanes have it (ci.yml's "Run tests"): gcc's -O1 prunes spinel_rt.h's
 # unreferenced statics and compiles faster than its -O0, while clang's -O1
 # optimizes every one of them.
-GATE_TEST_OPT ?= $(if $(filter clang,$(CC_KIND)),-O0,-O1)
+GATE_TEST_OPT ?= $(if $(findstring clang,$(shell $(or $(GATE_TEST_CC),$(CC)) --version 2>/dev/null)),-O0,-O1)
 # The corpus sub-make uses the PCH files of that level. Build them once before
 # the leg starts, so the other legs that run beside it never read a PCH it writes.
 .PHONY: gate-pch
 gate-pch:
-	+@$(MAKE) --no-print-directory test-pch OPT=$(GATE_TEST_OPT)
+	+@$(MAKE) --no-print-directory test-pch $(GATE_TEST_CC_ARG) OPT=$(GATE_TEST_OPT)
 gate-test: gate-pch
 
 # The on-demand packages' tests (PKG_ONDEMAND): what they check is the
@@ -2995,10 +3006,10 @@ gate-test: gate-pch
 # while no check ran it (2026-10-23).
 .PHONY: gate-pkg-ondemand
 gate-pkg-ondemand: gate-pch
-	+@$(MAKE) --no-print-directory pkg-ondemand-test OPT=$(GATE_TEST_OPT)
+	+@$(MAKE) --no-print-directory pkg-ondemand-test $(GATE_TEST_CC_ARG) OPT=$(GATE_TEST_OPT)
 
 gate-test:
-	+@$(MAKE) --no-print-directory test OPT=$(GATE_TEST_OPT) TEST_PLAN_CHECK=--plan-check
+	+@$(MAKE) --no-print-directory test $(GATE_TEST_CC_ARG) OPT=$(GATE_TEST_OPT) TEST_PLAN_CHECK=--plan-check
 	@tools/plan_check.sh --from-results $(TEST_RESULT_DIR)
 
 # The property gates `check` runs. They were in the fast pre-commit target and

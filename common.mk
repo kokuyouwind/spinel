@@ -8,6 +8,9 @@
 -include $(dir $(lastword $(MAKEFILE_LIST)))local.mk
 
 CC       ?= cc
+# Where CC came from, before the wrap below makes it an override: the
+# gate's corpus legs pick their own compiler only under make's default.
+CC_ORIGIN := $(origin CC)
 # A native Windows build (MinGW-w64 gcc, as MSYS2 and RubyInstaller ship it),
 # or a cross-build for Windows from another host (CC=x86_64-w64-mingw32-gcc),
 # sets its toolchain and the lib/win32 shim up in
