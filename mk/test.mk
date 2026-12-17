@@ -412,7 +412,11 @@ ifneq ($(TEST_PCHS),)
 $(TEST_PCHS): $(SP_LIB_HDRS) lib/spinel_rt_responds_generated.h
 	@mkdir -p $(@D)
 	@cp lib/spinel_rt.h $(@D)/spinel_rt.h
-	@$(CC) $(PCH_FLAGS) $(PCH_TU_DEFINE) -Ilib -x c-header $(@D)/spinel_rt.h -o $@
+	@$(CC) $(PCH_FLAGS) $(PCH_TU_DEFINE) -Ilib -MD -MP -MF $@.d -x c-header $(@D)/spinel_rt.h -o $@
+# The system headers the PCH read are its prerequisites too: clang refuses a
+# PCH older than any header it includes, and every test then fails to compile
+# (a libc6-dev update rewrote /usr/include under a built PCH, 2026-12-17).
+-include $(TEST_PCHS:=.d)
 endif
 
 ifeq ($(CC_KIND),clang)
