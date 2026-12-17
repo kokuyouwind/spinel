@@ -21,6 +21,7 @@
 #                         already known oracle-clean; CRuby need not be present)
 #   RUBYSPEC_JOBS=<n>     parallelism (default: nproc-2, min 1)
 #   RUBYSPEC_OPT=-O0      override Spinel's default -O2 for these examples
+#   RUBYSPEC_CC=clang     the C compiler the driver calls (--cc), in place of cc
 #   GATE_CACHE=0          compile and run every example: by default an example
 #                         whose generated C, source and build inputs are those
 #                         of an earlier PASS reuses that PASS (the result
@@ -68,7 +69,7 @@ if [ "${GATE_CACHE:-1}" != 0 ]; then
   # for shared objects (Makefile, runtime-pic), no example links one, and the
   # corpus leg builds them while this leg runs, so counting them gave the
   # next gate another fingerprint and every example ran again.
-  RC_FP=$(cd "$RC_ROOT" && RC_CC=cc "$RC" fp lib/libspinel_rt.a lib/libspinel_rt_mt.a \
+  RC_FP=$(cd "$RC_ROOT" && RC_CC="${RUBYSPEC_CC:-cc}" "$RC" fp lib/libspinel_rt.a lib/libspinel_rt_mt.a \
     $(ls packages/*/*.o 2>/dev/null | grep -v '_pic\.o$') \
     src/main.c src/csplit.c -- "rubyspec $RC_HARNESS $GATE${RUBYSPEC_OPT:+ $RUBYSPEC_OPT}")
   if [ -n "$RC_FP" ] && [[ $("$SPINEL" --help 2>&1) == *'SPINEL_SKIP_BUILD_IF='* ]]; then
@@ -84,6 +85,7 @@ build_one() {
   local -a compile=("$SPINEL" "$f")
   # Older drivers only accept the separated spelling.
   if [ -n "${RUBYSPEC_OPT:-}" ]; then compile+=(-O "${RUBYSPEC_OPT#-O}"); fi
+  if [ -n "${RUBYSPEC_CC:-}" ]; then compile+=("--cc=$RUBYSPEC_CC"); fi
   if [ -n "$RC_FP" ] && [ -z "$CACHE_HIT" ]; then
     local hit=0
     if "${compile[@]}" -c -o "$bin.c" >/dev/null 2>&1 && sh "$CACHE_SCRIPT" "$f" "$bin.c"; then hit=1; fi

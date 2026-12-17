@@ -30,10 +30,10 @@ RUBYSPEC_SUITES := language core/array core/string core/hash core/integer core/r
 # cleared the old headers. A failed PCH still leaves the textual build.
 ifeq ($(words $(RUBYSPEC_OPT)),1)
 ifneq ($(filter -O0 -O1 -O3 -Og -Os,$(RUBYSPEC_OPT)),)
-export RUBYSPEC_OPT
-rubyspec rubyspec-gate: | lib/pch/.rubyspec$(RUBYSPEC_OPT)
-lib/pch/.rubyspec$(RUBYSPEC_OPT): lib/pch/.written
-	@if test -f $< && $(SPINEL) --write-pch $(RUBYSPEC_OPT) -e ''; then touch $@; fi
+export RUBYSPEC_OPT RUBYSPEC_CC
+rubyspec rubyspec-gate: | lib/pch/.rubyspec$(RUBYSPEC_OPT)$(RUBYSPEC_CC)
+lib/pch/.rubyspec$(RUBYSPEC_OPT)$(RUBYSPEC_CC): lib/pch/.written
+	@if test -f $< && $(SPINEL) --write-pch $(RUBYSPEC_OPT) $(if $(RUBYSPEC_CC),--cc=$(RUBYSPEC_CC)) -e ''; then touch $@; fi
 endif
 endif
 

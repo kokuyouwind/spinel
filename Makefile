@@ -2980,7 +2980,8 @@ gate-legs: $(if $(filter 0,$(GATE_RUBYSPEC)),,gate-rubyspec) gate-test gate-benc
 # with clang when clang builds a program here: a test's C took 1 min 9 s at
 # clang -O0 for 806 tests where gcc -O1 took 3 min 2 s (4 CPUs, 2026-12-17),
 # most of it gcc generating code for spinel_rt.h's statics that clang -O0
-# leaves out. The compiler, the runtime and every other leg keep CC, so the
+# leaves out. The ruby/spec leg passes the same compiler and level to the
+# driver. The compiler, the runtime and every other leg keep CC, so the
 # shipped build is the same. A CC given on the command line or in the
 # environment keeps the corpus on that compiler; GATE_TEST_CC=cc keeps it
 # on cc. The probe links with UBSan, which the corpus leg's cext-header-test
@@ -4610,7 +4611,7 @@ gate-rubyboy: rubyboy
 .PHONY: gate-compile-time
 gate-compile-time: compile-time-test
 gate-rubyspec:
-	+@$(MAKE) --no-print-directory rubyspec-gate RUBYSPEC_JOBS=$(or $(RUBYSPEC_JOBS),$(NPROC))
+	+@$(MAKE) --no-print-directory rubyspec-gate RUBYSPEC_JOBS=$(or $(RUBYSPEC_JOBS),$(NPROC)) $(if $(GATE_TEST_CC),RUBYSPEC_CC=$(GATE_TEST_CC) RUBYSPEC_OPT=$(GATE_TEST_OPT))
 # The method-table check (tools/method_table_check.sh): a family #10866 has
 # moved onto call_target (FAIL_FAMILIES) has no read of the tables left
 # outside it, and no program fails only under --method-table-check. Without
