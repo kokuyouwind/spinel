@@ -2,7 +2,7 @@
 "heo"
 ["AN", "AN"]
 "ba"
-["l", "l"]
+"ll"
 "heo"
 [["l", 1], ["l", 2]]
 "heo"
@@ -31,6 +31,15 @@ FrozenError
 ["l", "l"]
 true
 [1]
+"invalid slice size"
+"abc"
+0.6
+["a", 1]
+["b", 2]
+["c", 3]
+""
+["A", "B", "C"]
 "he56o"
 ["l", "l"]
 "heo"
+true
