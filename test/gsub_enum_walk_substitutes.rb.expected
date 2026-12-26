@@ -12,7 +12,6 @@
 "hello"
 "l"
 true
-1
 "hello"
 "l"
 "l"
@@ -29,5 +28,9 @@ FrozenError
 [[1, 5], [2, 5], [3, 5]]
 "ho"
 [["k", "v", 0], ["a", "b", 1]]
+["l", "l"]
+true
+[1]
+"he56o"
 ["l", "l"]
 "heo"

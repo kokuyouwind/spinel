@@ -21957,9 +21957,8 @@ static int emit_call_stmt_fast_path(Compiler *c, int id, Buf *b, int indent, con
             LocalVar *llv = (lnm && lsc) ? scope_local(lsc, lnm) : NULL;
             if (repr_of_slot(c, llv).handle) {
               emit_indent(b, indent);
-              /* (a local a block captures lives in its cell) */
-              if (llv->is_cell) buf_printf(b, "sp_String_freeze(*_cell_%s);\n", rename_local(lnm));
-              else buf_printf(b, "sp_String_freeze(lv_%s);\n", rename_local(lnm));
+              /* (a local a block captures lives in its cell, which the block reaches through its captures) */
+              buf_puts(b, "sp_String_freeze("); emit_scope_local_ref(c, lsc, lnm, b); buf_puts(b, ");\n");
               return 1;
             }
           }

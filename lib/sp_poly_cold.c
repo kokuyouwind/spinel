@@ -11119,88 +11119,6 @@ sp_RbVal sp_enum_gen_each(sp_Enumerator *e, sp_Proc *blk) {
   return r;
 }
 #define SP_GSUB_WALK_SNAP 615
-sp_RbVal sp_enum_gsub_each(sp_Enumerator *e, sp_Proc *blk) {
-  SP_GC_ROOT(e); SP_GC_ROOT(blk);
-  sp_RbVal pat = e->sub_pat, recv = e->source;
-  int bang = strncmp(e->meth, "gsub!(", 6) == 0;
-  /* an object of the program is its #to_str, as CRuby converts it */
-  pat = sp_poly_pattern_conv(pat);
-  SP_GC_ROOT_RBVAL(pat);
-  int re =pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_REGEX;
-  if (!re && !sp_rbval_is_string(pat)) sp_scan_bad_pattern(pat);
-  const char *cur = sp_poly_to_s(recv);
-  sp_int len = (sp_int)sp_str_byte_len(cur);
-  /* the receiver's write token: a block that writes the receiver raises,
-     as CRuby's gsub does (past the snapshot size: a 0xfd payload's write
-     generation, a 0xfe payload's hash word, as the walk) */
-  int live = sp_rbval_is_string(recv);
-  uint32_t gen0 = 0; uint64_t hv0 = 0; int tok = 0;
-  if (live) {
-    unsigned char m = ((const unsigned char *)cur)[-1];
-    if (m == SP_STR_MARKER_PAYLOAD && len > SP_GSUB_WALK_SNAP) { gen0 = sp_str_fd_gen(((sp_str_hdr *)(cur - 1)) - 1); tok = 1; }
-    else if (m == SP_STR_MARKER_HEAP && len > SP_GSUB_WALK_SNAP) {
-      sp_str_hdr *hd = ((sp_str_hdr *)(cur - 1)) - 1;
-      if (!sp_str_hash_word_load(hd)) { uint64_t hh = sp_str_hash(cur); sp_str_hash_word_store(hd, hh ? hh : 1); }
-      hv0 = sp_str_hash_word_load(hd); tok = 2;
-    }
-  }
-  /* a copy: the block may change the receiver while the walk reads it */
-  const char *s = sp_str_substr(cur, 0, len); SP_GC_ROOT_STR(s);
-  const char *ps = re ? NULL : sp_poly_to_s(pat); SP_GC_ROOT_STR(ps);
-  sp_int plen = ps ? (sp_int)sp_str_byte_len(ps) : 0;
-  sp_String *out = sp_String_new(""); SP_GC_ROOT(out);
-  out->binary = sp_str_is_binary(s);
-  sp_int pos = 0; int matched = 0;
-  /* (a miss leaves the registers at the last match, which `$~` reads once the call returns: nil for no match) */
-  sp_re_clear_last_match();
-  while (pos <= len) {
-    sp_int st, en;
-    if (re) {
-      if (sp_re_match_next((mrb_regexp_pattern *)pat.v.p, s, pos) < 0) break;
-      sp_re_sub_matched = 1;
-      st = sp_re_caps[0]; en = sp_re_caps[1];
-    }
-    else {
-      /* (an empty pattern matches where the search starts; memmem's answer for one differs by libc) */
-      const char *h = plen == 0 ? s + pos : plen <= len - pos ? (const char *)memmem(s + pos, (size_t)(len - pos), ps, (size_t)plen) : NULL;
-      if (!h) break;
-      st = (sp_int)(h - s); en = st + plen;
-      sp_re_set_lit_match(s, st, en);
-    }
-    matched = 1;
-    sp_String_append_n(out, s + pos, (size_t)(st - pos));
-    sp_RbVal r = sp_penum_call1(blk, sp_box_str_new(sp_str_substr(s, st, en - st)));
-    sp_String_append_bin(out, sp_poly_to_s(r));
-    if (live) {
-      const char *cur2 = sp_poly_to_s(recv);
-      if ((sp_int)sp_str_byte_len(cur2) != len || (cur2 != cur && len > SP_GSUB_WALK_SNAP))
-        sp_raise_cls("RuntimeError", "string modified");
-      if (tok == 1) {
-        if (((const unsigned char *)cur2)[-1] != SP_STR_MARKER_PAYLOAD ||
-            sp_str_fd_gen(((sp_str_hdr *)(cur2 - 1)) - 1) != gen0)
-          sp_raise_cls("RuntimeError", "string modified");
-      } else if (tok == 2 &&
-                 sp_str_hash_word_load(((sp_str_hdr *)(cur2 - 1)) - 1) != hv0)
-        sp_raise_cls("RuntimeError", "string modified");
-    }
-    /* (an empty match steps over one character, one byte of a binary String, as CRuby's does) */
-    if (en == st) {
-      sp_int cn = 1;
-      if (st < len) {
-        if (!sp_str_is_binary(s)) cn = (sp_int)sp_utf8_advance(s + st);
-        if (cn > len - st) cn = len - st;
-        sp_String_append_n(out, s + st, (size_t)cn);
-      }
-      pos = en + cn;
-    }
-    else pos = en;
-  }
-  if (pos < len) sp_String_append_n(out, s + pos, (size_t)(len - pos));
-  const char *res = sp_str_dup(out->data); SP_GC_ROOT_STR(res);
-  if (!bang) return sp_box_str_new(res);
-  if (!matched) return sp_box_nil();
-  return sp_poly_str_become_enc(recv, res);
-}
 /* with_index over a gsub or gsub! Enumerator: the walk of one substitution, driven by the with_index loop
    (emit_enum_with_index_expr). w->e stays NULL for another Enumerator. Each search reads the receiver's bytes
    and a String pattern's bytes as they are then, as CRuby reads them.
@@ -11212,6 +11130,8 @@ void sp_enum_gsub_walk_init(sp_GsubWalk *w, sp_Enumerator *e) {
   w->pat = sp_box_nil();
   if (!e || !e->meth || (strncmp(e->meth, "gsub(", 5) != 0 && strncmp(e->meth, "gsub!(", 6) != 0)) return;
   SP_GC_ROOT(e);
+  /* (gsub! looks at the receiver again, which may have been frozen since) */
+  if (e->meth[4] == '!') (void)sp_poly_recv_s_mut(e->source, "gsub!");
   /* an object of the program is its #to_str, as CRuby converts it */
   sp_RbVal pat = sp_poly_pattern_conv(e->sub_pat);
   SP_GC_ROOT_RBVAL(pat);
@@ -11350,6 +11270,15 @@ sp_RbVal sp_enum_gsub_walk_finish(sp_GsubWalk *w) {
   if (!w->matched) return sp_box_nil();
   return sp_poly_str_become_enc(w->e->source, res);
 }
+sp_RbVal sp_enum_gsub_each(sp_Enumerator *e, sp_Proc *blk) {
+  SP_GC_ROOT(e); SP_GC_ROOT(blk);
+  sp_GsubWalk w;
+  sp_enum_gsub_walk_init(&w, e);
+  SP_GC_ROOT_RBVAL(w.pat); SP_GC_ROOT_STR(w.s); SP_GC_ROOT(w.out);
+  sp_RbVal v = sp_box_nil(); SP_GC_ROOT_RBVAL(v);
+  while (sp_enum_gsub_walk_match(&w, &v)) sp_enum_gsub_walk_put(&w, sp_penum_call1(blk, v));
+  return sp_enum_gsub_walk_finish(&w);
+}
 /* A blockless gsub or gsub! as a source of its own: each walk is one substitution, a match replaced by the
    consumer's answer for it (nil from #to_a, #next and the like, which leaves nothing in its place). */
 typedef struct {
@@ -11372,11 +11301,7 @@ static sp_EnumRunStep sp_gsub_run_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_
   sp_GsubWalk w = run->walk;
   SP_GC_ROOT_RBVAL(w.pat); SP_GC_ROOT_STR(w.s); SP_GC_ROOT(w.out);
   if (w.e) sp_enum_gsub_walk_put(&w, feed);
-  else {
-    /* (gsub! looks at the receiver again, which may have been frozen since) */
-    if (run->e->meth[4] == '!') (void)sp_poly_recv_s_mut(run->e->source, "gsub!");
-    sp_enum_gsub_walk_init(&w, run->e);
-  }
+  else sp_enum_gsub_walk_init(&w, run->e);
   int more = sp_enum_gsub_walk_match(&w, out);
   if (!more) *out = sp_enum_gsub_walk_finish(&w);
   run->walk = w;

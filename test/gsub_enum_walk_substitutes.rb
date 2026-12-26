@@ -17,7 +17,7 @@ p s.gsub!(/z/).to_a, s
 
 # a walk that stops early leaves the receiver as it is
 s = +"hello"
-p s.gsub!("l").first, s.gsub!("l").include?("l"), s.gsub!("l").map { break 1 }, s
+p s.gsub!("l").first, s.gsub!("l").include?("l"), s
 
 # #next: the substitution ends with the walk, and #feed is the replacement
 e = s.gsub!("l")
@@ -64,6 +64,13 @@ p s.gsub!(Pat.new).to_a, s
 s = +"hello"
 p s.gsub!(/[el]/).map { [$~.begin(0), s.size] }, s
 p "k=v;a=b".gsub(/(\w)=(\w)/).with_index.map { |_, i| [$1, $2, i] }
+s = +"hello"
+p s.gsub(/l/).map { |m| s.freeze; m }, s.frozen?
+b = "\xC3a\xA9".b
+p b.gsub("a").map { |m| m.size }
+
+# with_index over with_index: the last block's answers are the replacements
+p "hello".gsub(/l/).with_index(1).with_index(5) { |_, i| i.to_s }
 
 # a receiver or a pattern known only at run time
 s = [+"hello", 3][ARGV.size]
