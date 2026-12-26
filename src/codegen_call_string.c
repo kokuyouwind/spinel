@@ -622,33 +622,21 @@ static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTa
       buf_printf(b, "sp_enum_bad_gsub(_t%d, _t%d, \"%s\"); })", tsrc, tpat, name);
       return 1;
     }
-    int tsg = ++g_tmp, ten = ++g_tmp;
+    int tsg = ++g_tmp;
     /* a literal receiver still answers the Enumerator, as ruby/spec calls it */
     int literal_enum = nt_kind(nt, recv) == NK_StringNode;
     buf_printf(b, "const char *_t%d = sp_poly_recv_s%s(_t%d, \"%s\"); SP_GC_ROOT(_t%d); ",
                tsg, name[4] == '!' && !literal_enum ? "_mut" : "", tsrc, name, tsg);
     /* a boxed pattern of a wrong class raises when the Enumerator is walked (a stored one's is boxed) */
     if (pr.kind == RK_BOXED)
-      buf_printf(b, "sp_poly_no_pattern(_t%d) ? sp_enum_bad_gsub(_t%d, _t%d, \"%s\") : ({ ", tpat, tsrc, tpat, name);
-    /* The Enumerator is held in a rooted temporary: the label sp_sprintf
-       builds in the same call allocates while it is otherwise held by
-       nothing, and a collection there frees it. */
-    if (gre < 0 && pt != TY_REGEX && pt != TY_STRING)
-      buf_printf(b, "sp_Enumerator *_t%d = sp_enum_gsub_boxed(_t%d, _t%d, _t%d", ten, tsrc, tsg, tpat);
-    else if (gre >= 0) buf_printf(b, "sp_Enumerator *_t%d = sp_Enumerator_new_from(sp_box_str_array(sp_re_scan(%s, _t%d))", ten, re_pat_name(gre), tsg);
-    else buf_printf(b, "sp_Enumerator *_t%d = sp_Enumerator_new_from(sp_box_str_array(sp_scan_boxed(_t%d, _t%d))", ten, tsg, tpat);
-    /* The source is the receiver, which gsub!'s each changes
-       (sp_enum_gsub_each): a variable's own String; any other receiver as a
-       copy of its text. */
-    int tbox = ++g_tmp;
-    buf_printf(b, "); SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", ten, tbox);
+      buf_printf(b, "sp_poly_no_pattern(_t%d) ? sp_enum_bad_gsub(_t%d, _t%d, \"%s\") : ", tpat, tsrc, tpat, name);
+    /* The source is the receiver, which gsub!'s walk changes: a variable's own String; a literal's text, unfrozen;
+       any other receiver as a copy of its text. */
+    buf_puts(b, "sp_enum_gsub_new(");
     if (nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv))) buf_printf(b, "_t%d", tsrc);
+    else if (literal_enum) buf_printf(b, "sp_box_str_new(sp_str_dup(_t%d))", tsg);
     else buf_printf(b, "sp_box_str_new(_t%d)", tsg);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); "
-                  "sp_enum_with_gsub(_t%d, _t%d, _t%d, "
-                  "sp_sprintf(\"%s(%%s)\", sp_poly_inspect(_t%d))); })",
-               tbox, ten, tbox, tpat, name, tpat);
-    if (pr.kind == RK_BOXED) buf_puts(b, "; })");
+    buf_printf(b, ", _t%d, \"%s\"); })", tpat, name);
     return 1;
   }
 no_gsub_enum:

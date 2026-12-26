@@ -11260,10 +11260,10 @@ static void sp_enum_gsub_walk_sub(sp_GsubWalk *w, const char *s, sp_int off, sp_
       }
   sp_fd_append_len(o, s + off, (int64_t)n);
 }
-/* The next match at or after w->pos: the block's first argument is pushed onto items (the match's text, or for
-   a String pattern the pattern, the object CRuby passes), and the match registers are set to the match. 0 once
-   the subject has no further match. */
-int sp_enum_gsub_walk_next(sp_GsubWalk *w, sp_PolyArray *items) {
+/* The next match at or after w->pos: *out is the block's first argument (the match's text, or for a String
+   pattern the pattern, the object CRuby passes), and the match registers are set to the match. 0 once the
+   subject has no further match. */
+static int sp_enum_gsub_walk_match(sp_GsubWalk *w, sp_RbVal *out) {
   if (w->pos > w->len) return 0;
   const char *s = sp_enum_gsub_walk_text(w);
   int snap = w->live && w->len <= SP_GSUB_WALK_SNAP;
@@ -11295,7 +11295,14 @@ int sp_enum_gsub_walk_next(sp_GsubWalk *w, sp_PolyArray *items) {
     w->hv = sp_str_hash_word_load(hd); w->hv_gen = 0;
   }
   sp_enum_gsub_walk_sub(w, s, w->pos, st - w->pos);
-  sp_PolyArray_push(items, w->re ? sp_box_str_new(sp_str_substr(s, st, en - st)) : w->pat);
+  *out = w->re ? sp_box_str_new(sp_str_substr(s, st, en - st)) : w->pat;
+  return 1;
+}
+/* ...the block's first argument pushed onto items */
+int sp_enum_gsub_walk_next(sp_GsubWalk *w, sp_PolyArray *items) {
+  sp_RbVal v;
+  if (!sp_enum_gsub_walk_match(w, &v)) return 0;
+  sp_PolyArray_push(items, v);
   return 1;
 }
 /* After the block call of the match: the block's value v is appended as the String it is now, so a String the
@@ -11342,6 +11349,60 @@ sp_RbVal sp_enum_gsub_walk_finish(sp_GsubWalk *w) {
   if (!w->bang) return sp_box_str_new(res);
   if (!w->matched) return sp_box_nil();
   return sp_poly_str_become_enc(w->e->source, res);
+}
+/* A blockless gsub or gsub! as a source of its own: each walk is one substitution, a match replaced by the
+   consumer's answer for it (nil from #to_a, #next and the like, which leaves nothing in its place). */
+typedef struct {
+  sp_EnumDirect direct;
+  sp_Enumerator *e;      /* the Enumerator, whose source and pattern a walk reads as it starts */
+  sp_GsubWalk walk;      /* a run's (walk.e is NULL before its first step) */
+} sp_GsubRun;
+static void sp_gsub_run_scan(void *p) {
+  sp_GsubRun *run = (sp_GsubRun *)p;
+  sp_mark_rbval(run->direct.last);
+  if (run->e) sp_gc_mark(run->e);
+  sp_mark_rbval(run->walk.pat);
+  if (run->walk.s) sp_mark_string(run->walk.s);
+  if (run->walk.out) sp_gc_mark(run->walk.out);
+}
+static sp_EnumRunStep sp_gsub_run_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVal *out) {
+  sp_GsubRun *run = (sp_GsubRun *)direct;
+  SP_GC_ROOT(run); SP_GC_ROOT_RBVAL(feed);
+  /* (stepped on the stack, whose slots are rooted: the steps allocate between their stores) */
+  sp_GsubWalk w = run->walk;
+  SP_GC_ROOT_RBVAL(w.pat); SP_GC_ROOT_STR(w.s); SP_GC_ROOT(w.out);
+  if (w.e) sp_enum_gsub_walk_put(&w, feed);
+  else {
+    /* (gsub! looks at the receiver again, which may have been frozen since) */
+    if (run->e->meth[4] == '!') (void)sp_poly_recv_s_mut(run->e->source, "gsub!");
+    sp_enum_gsub_walk_init(&w, run->e);
+  }
+  int more = sp_enum_gsub_walk_match(&w, out);
+  if (!more) *out = sp_enum_gsub_walk_finish(&w);
+  run->walk = w;
+  sp_gc_wb((void *)run);
+  return more ? SP_ENUM_RUN_YIELD : SP_ENUM_RUN_RETURN;
+}
+static sp_EnumDirect *sp_gsub_run_fresh(sp_EnumDirect *direct) {
+  SP_GC_ROOT(direct);
+  sp_GsubRun *run = (sp_GsubRun *)sp_gc_alloc(sizeof *run, NULL, sp_gsub_run_scan);
+  *run = (sp_GsubRun){.direct = {.fresh = sp_gsub_run_fresh, .pull = sp_gsub_run_pull}, .e = ((sp_GsubRun *)direct)->e};
+  return &run->direct;
+}
+sp_Enumerator *sp_enum_gsub_new(sp_RbVal src, sp_RbVal pat, const char *name) {
+  SP_GC_ROOT_RBVAL(src); SP_GC_ROOT_RBVAL(pat);
+  const char *meth = sp_sprintf("%s(%s)", name, sp_poly_inspect(pat)); SP_GC_ROOT_STR(meth);
+  sp_GsubRun *saved = (sp_GsubRun *)sp_gc_alloc(sizeof *saved, NULL, sp_gsub_run_scan);
+  SP_GC_ROOT(saved);
+  *saved = (sp_GsubRun){.direct = {.fresh = sp_gsub_run_fresh, .pull = sp_gsub_run_pull}};
+  sp_Enumerator *e = sp_Enumerator_new_direct(&saved->direct, sp_box_nil());
+  SP_GC_ROOT(e);
+  sp_enum_with_src(e, src, meth);
+  sp_gc_wb((void *)e);
+  e->sub_pat = pat;
+  sp_gc_wb((void *)saved);
+  saved->e = e;
+  return e;
 }
 
 sp_int sp_proc_compose_fn(void *cap, sp_int argc, sp_int *args) {
@@ -22808,26 +22869,6 @@ sp_StrArray *sp_scan_boxed(const char *s, sp_RbVal pat) {
   if (sp_rbval_is_string(pat)) return sp_str_scan(s, sp_poly_to_s(pat));
   sp_scan_bad_pattern(pat);
 }
-/* The matches of a blockless gsub whose pattern is boxed. An object of the program converts at each walk, as
-   CRuby's gsub, which the walk calls, does it, and the receiver is read after it. */
-static void sp_gsub_obj_gen(sp_Fiber *f) {
-  sp_BadGsubCap *cap = (sp_BadGsubCap *)f->user_data;
-  SP_GC_ROOT(cap);
-  sp_RbVal pat = sp_poly_pattern_conv(cap->pat); SP_GC_ROOT_RBVAL(pat);
-  sp_StrArray *m = sp_scan_boxed(sp_poly_to_s(cap->src), pat); SP_GC_ROOT(m);
-  for (sp_int i = 0; i < sp_StrArray_length(m); i++) sp_Fiber_yield(sp_box_obj(sp_StrArray_get_e(m, i), SP_BUILTIN_STRBUF));
-  f->yielded_value = sp_box_nil();
-}
-sp_Enumerator *sp_enum_gsub_boxed(sp_RbVal src, const char *s, sp_RbVal pat) {
-  if (!(pat.tag == SP_TAG_OBJ && pat.cls_id >= 0)) return sp_Enumerator_new_from(sp_box_str_array(sp_scan_boxed(s, pat)));
-  SP_GC_ROOT_RBVAL(src); SP_GC_ROOT_RBVAL(pat);
-  sp_BadGsubCap *cap = (sp_BadGsubCap *)sp_gc_alloc(sizeof(sp_BadGsubCap), NULL, sp_bad_gsub_scan);
-  SP_GC_ROOT(cap);
-  cap->pat = pat;
-  cap->src = src;
-  cap->bang = 0;
-  return sp_Enumerator_new_gen(sp_gsub_obj_gen, cap, sp_box_nil());
-}
 sp_PolyArray *sp_scan_boxed_poly(const char *s, sp_RbVal pat) {
   if (sp_poly_pattern_converts(pat)) { SP_GC_ROOT_STR(s); pat = sp_poly_pattern_conv(pat); }
   if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_REGEX)
@@ -23110,13 +23151,6 @@ sp_bool sp_PolyArray_include(sp_PolyArray *a, sp_RbVal v) {
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC visibility push(hidden)
 #endif
-sp_Enumerator *sp_enum_with_gsub(sp_Enumerator *e, sp_RbVal src, sp_RbVal pat, const char *meth) {
-  SP_GC_ROOT(e); SP_GC_ROOT_RBVAL(src); SP_GC_ROOT_RBVAL(pat); SP_GC_ROOT_STR(meth);
-  sp_enum_with_src(e, src, meth);
-  sp_gc_wb((void *)e);
-  e->sub_pat = pat;
-  return e;
-}
 /* A blockless bsearch of an Integer or Float Range: the members the search probes, each chosen by the answer for the
    one before, so a Range of any length or without an end is searched as the block form searches it. The walk answers
    the member found, or nil. */

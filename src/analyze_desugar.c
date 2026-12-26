@@ -42474,16 +42474,31 @@ static const LowerRow *enum_walk_row_unbroken(const NodeTable *nt, int id) {
 }
 /* Is the value at `n` one that may be other than a generator's Enumerator
    (the origin walk's node test; 1 absorbs)? A generator is
-   `Enumerator.new { |y| .. }`, and beside it the Enumerators with no end to
-   read to: an Array's argless `cycle`, a blockless `loop`, and a call on an
-   endless Range (`(1..).each_slice(2)`). A local is what its writes hold, a
-   method's parameter what its callers pass, a call of a method of the
-   program's what it answers; anything else is not known to be one. */
+   `Enumerator.new { |y| .. }`, and beside it a blockless gsub's or gsub!'s,
+   whose steps set `$~` and end in the substitution, and the Enumerators with
+   no end to read to: an Array's argless `cycle`, a blockless `loop`, and a
+   call on an endless Range (`(1..).each_slice(2)`). A local is what its
+   writes hold, a method's parameter what its callers pass, a call of a
+   method of the program's what it answers; anything else is not known to
+   be one. */
 static int enum_gen_param(VoWalk *w, Compiler *c, const Scope *sc, int pi, int depth);
 /* Set while the walk asks of a boxed receiver (enum_walk_steps_code_poly): a value of a type that is no Enumerator
    takes the call as written, so it is no other Enumerator */
 static int ew_poly_walk;
 static int enum_is_a_named(Compiler *c, const char *rn, const char *cls);
+/* Is n a blockless gsub or gsub!, whose steps run the substitution (sp_gsub_run_pull), or the pairs of one
+   (`s.gsub(re).with_index`)? */
+static int enum_gsub_walk(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  for (;;) {
+    const char *nm = nt_kind(nt, n) == NK_CallNode ? nt_str(nt, n, "name") : NULL;
+    int r = nm ? nt_ref(nt, n, "receiver") : -1;
+    if (r < 0 || nt_ref(nt, n, "block") >= 0 || infer_type(c, n) != TY_ENUMERATOR) return 0;
+    if (sp_streq(nm, "gsub") || sp_streq(nm, "gsub!")) return !ty_is_object(infer_type(c, r));
+    if (!sp_streq(nm, "with_index") && !sp_streq(nm, "each_with_index")) return 0;
+    n = nt_paren_single(nt, r);
+  }
+}
 static VoAction enum_not_generator_node(VoWalk *w, int n, int depth, void *ud) {
   Compiler *c = (Compiler *)ud;
   const NodeTable *nt = c->nt;
@@ -42518,6 +42533,7 @@ static VoAction enum_not_generator_node(VoWalk *w, int n, int depth, void *ud) {
         call_target(c, n, -1, nm, CT_TOP, NULL) < 0) return VO_STOP_0;
     if (blk < 0 && r >= 0 && nt_ref(nt, n, "arguments") < 0 && sp_streq(nm, "cycle") && ty_is_array(infer_type(c, r)))
       return VO_STOP_0;
+    if (enum_gsub_walk(c, n)) return VO_STOP_0;
     if (blk < 0 && r >= 0 && (is_each_window(nm) || is_each_name(nm)) && infer_type(c, r) == TY_RANGE) {
       int rg = nt_paren_single(nt, r);
       if (nt_kind(nt, rg) == NK_RangeNode && nt_ref(nt, rg, "right") < 0) return VO_STOP_0;
