@@ -6572,6 +6572,15 @@ static int poly_recv_builtin_has(Compiler *c, int recv, const char *nm) {
   }
   return 0;
 }
+/* Does recv's class fact rule out every candidate class (a known set,
+   cls_fact_excludes), so that no arm of the dispatch runs a method of the
+   program's? */
+static int poly_facts_rule_out_all(Compiler *c, int recv, const PolyCand *pcs, int npc) {
+  if (recv < 0 || cls_fact_idx(c, recv) <= 0) return 0;
+  for (int i = 0; i < npc; i++)
+    if (!cls_fact_excludes(c, recv, pcs[i].cls)) return 0;
+  return 1;
+}
 /* Poly method dispatch on a TY_POLY receiver: unify return types across
    candidate user classes and fall back to the builtin answer when applicable. */
 static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
@@ -6585,22 +6594,27 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
   const PolyCand *pcs = comp_poly_candidates_at(c, id, name, &npc);
   /* The rules ahead of this one leave the call to this union when a
      class of the program defines the name at all, and answer nothing
-     for it themselves: with every one of those classes ruled out for
-     this receiver, or left only ones the census below drops, the union
-     over all of them is still the answer they left it to (the
-     dispatch's builtin arm meets their returns). */
+     for it themselves: with only ones the census below drops left for
+     this receiver, the union over all of them is still the answer they
+     left it to (the dispatch's builtin arm meets their returns). */
   /* ...but where no class of the program that defines the name can be
-     built at all (a class nothing instantiates), no arm of the dispatch
-     calls one, and the call answers what the builtin alone answers: the
-     rules ahead re-derived without the program's methods. An answer
-     they leave unknown falls back to the union over every class. A
-     name no class defines at all is not this case: the rules below
-     answer it, with the row they read. */
+     built at all (a class nothing instantiates), or the receiver's class
+     facts rule every one of them out (a known set without them:
+     Gauge#values is no arm of `h.values` on a value that is never a
+     Gauge), no arm of the dispatch calls one, and the call answers what
+     the builtin alone answers: the rules ahead re-derived without the
+     program's methods. An answer they leave unknown falls back to the
+     union over every class. A name no class defines at all is not this
+     case: the rules below answer it, with the row they read. */
   int every = 0;   /* (the candidates are every class's: the census left none) */
   if (!an_poly_cands_live(c, pcs, npc, name)) {
     int nall = 0;
     const PolyCand *all = comp_poly_candidates(c, name, &nall);
-    if (nall > 0 && !an_builtin_only && !an_poly_name_live(c, name)) {
+    /* (the facts' case only for a call with no argument and no block: the zero-argument dispatch writes the
+       builtin's own answer in its default arm, where the dispatch with arguments writes its builtin arms into a
+       boxed result alone, and a call typed by the builtin left those arms nowhere to go) */
+    int facts_out = argc == 0 && nt_ref(nt, id, "block") < 0 && poly_facts_rule_out_all(c, recv, all, nall);
+    if (nall > 0 && !an_builtin_only && (!an_poly_name_live(c, name) || facts_out)) {
       TyKind bt = an_builtin_answer(c, id);
       if (!ty_is_unknown_or_void(bt)) {
         /* (the re-derivation records no row: the boxed receiver's
@@ -12410,11 +12424,7 @@ static int infer_block_kernel_call(Compiler *c, int id, const NodeTable *nt, con
         if (bn > 0) result = infer_type(c, bb[bn - 1]);
         /* a yield there whose blocks answer different kinds: the one slot
            serves them all, boxed (as a forwarded block's value, below) */
-        int yn = bn > 0 ? nt_paren_single(nt, bb[bn - 1]) : -1;
-        if (yn >= 0 && nt_kind(nt, yn) == NK_YieldNode) {
-          Scope *ys = comp_scope_of(c, yn);
-          if (ys && yield_value_diverges(c, (int)(ys - c->scopes))) result = TY_POLY;
-        }
+        if (bn > 0 && yield_node_diverges(c, bb[bn - 1])) result = TY_POLY;
       }
       const char *tag = NULL;
       int tac; const int *tav = nt_call_args(nt, id, &tac);

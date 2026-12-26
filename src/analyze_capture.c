@@ -956,7 +956,8 @@ int an_program_makes_collector_enum(Compiler *c) {
   static const char *const names[] = { "map", "collect", "select", "filter", "find_all", "reject",
                                        "sort_by", "index", "find_index", "rindex", "find", "detect",
                                        "min_by", "max_by", "minmax_by", "flat_map", "collect_concat",
-                                       "filter_map", "group_by", "partition", "bsearch_index", "chunk", NULL };
+                                       "filter_map", "group_by", "partition", "bsearch_index", "chunk",
+                                       "take_while", "drop_while", NULL };
   const NodeTable *nt = c->nt;
   if (memo_nt == nt && memo_n == nt->count) return memo;
   memo = 0;
@@ -1100,6 +1101,15 @@ const char *enum_walk_name(Compiler *c, int id, int recv, const char *name) {
   if (cut) *cut = 0;
   return o[0] ? o : name;
 }
+/* The Enumerator that `e.each { }` on receiver recv walks: the one behind the to_a hop (enum_each_wrap), or recv itself
+   where it is a Ruby-written builtin's own receiver (`__self`), whose type settled on an Enumerator after the pass that
+   makes the hop; -1 for none */
+int an_enum_each_source(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "enum_each_wrap")) return nt_ref(nt, recv, "receiver");
+  return nt_kind(nt, recv) == NK_LocalVariableReadNode && nt_name_is(nt, recv, SYM_U_SELF) &&
+         infer_type(c, recv) == TY_ENUMERATOR ? recv : -1;
+}
 /* A collector reads the result of its each block. Enumerable's internal
    walks normally only consume elements, but each_with_object passes the
    user's block result back to each and returns the memo separately. */
@@ -1161,8 +1171,8 @@ int an_block_in_collector_arm(Compiler *c, int id) {
   if (!an_each_collector_arm(c, id)) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (infer_type(c, recv) == TY_POLY) return 1;
-  return nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "enum_each_wrap") &&
-         nt_ref(nt, recv, "receiver") >= 0 && infer_type(c, nt_ref(nt, recv, "receiver")) == TY_ENUMERATOR;
+  int er = an_enum_each_source(c, recv);
+  return er >= 0 && infer_type(c, er) == TY_ENUMERATOR;
 }
 
 /* Does Ruby throw away every value the literal block of call id answers:
@@ -1319,35 +1329,21 @@ int an_mark_kept_blocks(Compiler *c) {
    A yield whose value is discarded -- a bare `yield` statement -- says nothing
    about the return, and typing on it made `walk` answer Integer where it
    answers nil, and a body ending in a String emit `return char *` from a
-   function typed sp_int (#4145). */
-static int a_subtree_has_yield(const NodeTable *nt, int id, int depth) {
-  if (id < 0 || id >= nt->count || depth > 200) return 0;
-  NodeKind k = nt_kind(nt, id);
-  if (k == NK_YieldNode) return 1;
-  /* a nested block or lambda has its own yield target */
-  if (nt_is_block_kind(k)) return 0;
-  for (int i = 0, _nr = nt_num_refs(nt, id); i < _nr; i++)
-    if (a_subtree_has_yield(nt, nt_ref_at(nt, id, i), depth + 1)) return 1;
-  for (int i = 0, _na = nt_num_arrs(nt, id); i < _na; i++) {
-    int _an = 0; const int *_ids = nt_arr_at(nt, id, i, &_an);
-    for (int j = 0; j < _an; j++)
-      if (a_subtree_has_yield(nt, _ids[j], depth + 1)) return 1;
-  }
-  return 0;
-}
-
+   function typed sp_int (#4145). A yield in a block
+   the value's call takes (`1.then { yield }`) is left out: the call answers
+   what it answers, and the return follows the body (lowered_ret_open). */
 int a_scope_returns_a_yield(Compiler *c, int mi) {
   const NodeTable *nt = c->nt;
   Scope *m = &c->scopes[mi];
   /* an explicit `return yield ...` anywhere in the body */
   NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
     if (id >= c->node_cap || c->nscope[id] != mi) continue;
-    if (a_subtree_has_yield(nt, nt_ref(nt, id, "arguments"), 0)) return 1;
+    if (nt_subtree_yields(nt, nt_ref(nt, id, "arguments"), 0)) return 1;
   }
   /* the body's tail, which is the value a method without `return` answers */
   if (m->body >= 0) {
     int bn = 0; const int *bb = nt_arr(nt, m->body, "body", &bn);
-    if (bb && bn > 0 && a_subtree_has_yield(nt, bb[bn - 1], 0)) return 1;
+    if (bb && bn > 0 && nt_subtree_yields(nt, bb[bn - 1], 0)) return 1;
   }
   return 0;
 }

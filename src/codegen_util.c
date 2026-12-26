@@ -1026,6 +1026,26 @@ static NtWalkAction operand_op_may_raise_cb(const NodeTable *nt, int id, int dep
 int operand_op_may_raise(Compiler *c, int id) {
   return nt_walk_preorder(c->nt, id, operand_op_may_raise_cb, c);
 }
+/* ...or, for an argument of sub and gsub, a class variable, constant or Range literal that may raise too */
+static NtWalkAction sub_operand_may_raise_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  Compiler *c = (Compiler *)ud;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_ClassVariableReadNode && cvar_read_may_raise(c, id))
+    return NT_WALK_STOP;
+  if (nt_kind_is_constant(k))
+    return an_const_read_may_raise(c, id) ? NT_WALK_STOP : NT_WALK_SKIP;
+  if (k == NK_RangeNode && !nt_range_lit_builds(nt, id)) {
+    int l = nt_ref(nt, id, "left"), r = nt_ref(nt, id, "right");
+    TyKind lt = l >= 0 ? repr_as_ty(c, l) : TY_NIL;
+    TyKind rt = r >= 0 ? repr_as_ty(c, r) : TY_NIL;
+    if (lt != TY_NIL && rt != TY_NIL && !(lt == TY_INT && rt == TY_INT) && !(ty_is_string(lt) && ty_is_string(rt)))
+      return NT_WALK_STOP;
+  }
+  return operand_op_may_raise_cb(nt, id, depth, ud);
+}
+int sub_operand_may_raise(Compiler *c, int id) {
+  return nt_walk_preorder(c->nt, id, sub_operand_may_raise_cb, c);
+}
 /* The block of a call to a builtin that leaves it unused (Array#slice), so
    the call is typed and emitted as the one without it: a literal block, or
    a forwarded `&b` whose operand runs nothing. -1 for any other. */
@@ -2352,6 +2372,11 @@ const char *re_lit_src(Compiler *c, int nid) {
   return nid < 0 ? NULL : nt_str(c->nt, nid, "unescaped");
 }
 
+static void re_once_intern(int nid) {
+  for (int i = 0; i < g_re.once_count; i++) if (g_re.once_nid[i] == nid) return;
+  SP_VEC_ENSURE(g_re.once_nid, g_re.once_cap, g_re.once_count + 1, 8);
+  g_re.once_nid[g_re.once_count++] = nid;
+}
 /* Emit a regex pattern expression to `b`, handling both static literals and
    interpolated patterns. For interpolated patterns, setup is emitted to
    g_pre and a temp mrb_regexp_pattern* variable name is written to `b`.
@@ -2366,27 +2391,28 @@ int emit_regex_pat_to_buf(Compiler *c, int nid, Buf *b) {
   if (k == NK_InterpolatedRegularExpressionNode && (nt_regexp_opts(c->nt, nid) & NT_RE_ONCE)) {
     /* `/#{x}/o`: interpolated and compiled the first time it runs, the same
        Regexp every time after, as CRuby's once flag does (the pattern is
-       the engine's own allocation, never freed, so a static holds it) */
+       the engine's own allocation, never freed, so a static holds it).
+       One TU-scope slot per AST node shares the cache when the node is
+       emitted on more than one path (nil/non-nil receiver, inlined call). */
     int flg = re_engine_flags(nt_regexp_opts(c->nt, nid));
-    int ts = ++g_tmp, tp = ++g_tmp;
+    int ts = ++g_tmp;
+    re_once_intern(nid);
     Buf pre; memset(&pre, 0, sizeof pre);
     Buf pv; memset(&pv, 0, sizeof pv);
     CgPre sv_pre = cg_pre_enter(&pre, g_indent + 1);
     emit_interp(c, nid, &pv);
     cg_pre_leave(sv_pre);
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "static mrb_regexp_pattern *_t%d = NULL;\n", tp);
-    emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "if (!_t%d) {\n", tp);
+    buf_printf(g_pre, "if (!sp_re_once_%d) {\n", nid);
     buf_drain_to(&pre, g_pre);
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "const char *_t%d = %s;\n", ts, pv.p ? pv.p : "\"\"");
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "_t%d = re_compile(_t%d, (int64_t)sp_str_byte_len(_t%d), %d);\n", tp, ts, ts, flg);
+    buf_printf(g_pre, "sp_re_once_%d = re_compile(_t%d, (int64_t)sp_str_byte_len(_t%d), %d);\n", nid, ts, ts, flg);
     emit_indent(g_pre, g_indent);
     buf_puts(g_pre, "}\n");
     free(pv.p);
-    buf_printf(b, "_t%d", tp);
+    buf_printf(b, "sp_re_once_%d", nid);
     return 1;
   }
   if (k == NK_InterpolatedRegularExpressionNode) {
@@ -10047,27 +10073,6 @@ static int cp_program_has_const_reflection(Compiler *c) {
 
 int cg_program_has_const_reflection(Compiler *c) { return cp_program_has_const_reflection(c); }
 
-/* Strictly an unconditional statement in a file top level or a class/module
-   body chain reaching a file's ProgramNode: never inside a branch, loop,
-   method, block, singleton class, or value-returning expression. */
-static int cp_write_in_dropped_top_or_body(const NodeTable *nt, const int *par, int w) {
-  int cur = w;
-  for (int depth = 0; depth < 64; depth++) {
-    int st = cur >= 0 && cur < nt->count ? par[cur] : -1;
-    if (st < 0 || nt_kind(nt, st) != NK_StatementsNode) return 0;
-    int gp = par[st];
-    if (gp < 0) return 0;
-    NodeKind gk = nt_kind(nt, gp);
-    if (gk == NK_ProgramNode) return 1;
-    if ((gk == NK_ClassNode || gk == NK_ModuleNode) && nt_ref(nt, gp, "body") == st) {
-      cur = gp;
-      continue;
-    }
-    return 0;
-  }
-  return 0;
-}
-
 static int cp_const_index(const Compiler *c, const LocalVar *lv) {
   if (!lv || !c->consts || lv < c->consts || lv >= c->consts + c->nconsts) return -1;
   return (int)(lv - c->consts);
@@ -10395,17 +10400,6 @@ static int cp_expr_is_pure(Compiler *c, int id, int depth) {
   }
 }
 
-static void cp_mark_subtree(const NodeTable *nt, int root, unsigned char *m, int depth) {
-  if (root < 0 || root >= nt->count || depth > 200 || m[root]) return;
-  m[root] = 1;
-  for (int i = 0, nr = nt_num_refs(nt, root); i < nr; i++)
-    cp_mark_subtree(nt, nt_ref_at(nt, root, i), m, depth + 1);
-  for (int i = 0, na = nt_num_arrs(nt, root); i < na; i++) {
-    int an = 0; const int *ids = nt_arr_at(nt, root, i, &an);
-    for (int j = 0; j < an; j++) cp_mark_subtree(nt, ids[j], m, depth + 1);
-  }
-}
-
 typedef struct {
   const char **keys;
   int *head;
@@ -10602,7 +10596,7 @@ void cg_prune_unread_pure_consts(Compiler *c) {
     if (lv->type == TY_UNKNOWN || lv->type == TY_CLASS || lv->type == TY_VOID || lv->init_guarded) continue;
     if (elab_builder_class(c, w) >= 0 || comp_class_of_def(c, w) >= 0 || comp_class_c_name_exists(c, lv->name)) continue;
     if (comp_is_wellknown_const(lv->name) || is_builtin_class_name(lv->name) || is_builtin_module_name(lv->name)) continue;
-    if (!cp_write_in_dropped_top_or_body(nt, par, w)) continue;
+    if (!nt_in_top_or_class_body(nt, par, w)) continue;
     if (nt_kind(nt, w) == NK_ConstantPathWriteNode) {
       int tgt = nt_ref(nt, w, "target");
       int crecv = tgt >= 0 ? nt_ref(nt, tgt, "parent") : -1;
@@ -10618,7 +10612,7 @@ void cg_prune_unread_pure_consts(Compiler *c) {
     int *wl = sp_xmalloc(sizeof(int) * (size_t)nc);
     int wl_head = 0, wl_tail = 0;
     for (int i = 0; i < nc; i++)
-      if (pruned[i] && write_node[i] >= 0) cp_mark_subtree(nt, write_node[i], skip, 0);
+      if (pruned[i] && write_node[i] >= 0) nt_subtree_mark(nt, write_node[i], skip);
     for (int id = 0; id < nn; id++) {
       if (skip[id] || cp_scope_unemitted(c, id)) continue;
       cp_process_read_node(c, par, id, &lix, pruned, wl, &wl_tail);
@@ -10634,7 +10628,7 @@ void cg_prune_unread_pure_consts(Compiler *c) {
     memset(skip, 0, (size_t)nn);
     for (int i = 0; i < nc; i++)
       if (pruned[i] && write_node[i] >= 0) {
-        cp_mark_subtree(nt, write_node[i], skip, 0);
+        nt_subtree_mark(nt, write_node[i], skip);
         g_cgp.pruned_const_any = 1;
       }
     if (g_cgp.pruned_const_any) {

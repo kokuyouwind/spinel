@@ -5731,6 +5731,9 @@ int cmethod_takes_self_cls(Compiler *c, const Scope *s) {
    that reason alone), codegen emits it as a call of the original with the
    copy's class as the receiving class (_sp_cls), and the original switches on
    that class at each bare call the copy binds to another class method. A copy
+   that takes the receiving class passes its own on, and the original's arm
+   for it takes every class that runs it (cmf_served). A copy that calls a
+   sibling's folded copy binds the call as the original does (differ 2). A copy
    whose types differ keeps its own function. */
 typedef struct { int host_call, copy_call, copy, target, differ, done; } CmFoldArm;
 static struct {
@@ -5820,7 +5823,10 @@ static int cmf_walk(Compiler *c, int h, int d, int a, int b) {
          reaches an override through a sibling is not one this folds) */
       const Scope *st = &c->scopes[tb], *sh = &c->scopes[ta];
       int args = nt_ref(nt, a, "arguments");
-      if (ta != tb &&
+      /* (a copy the original's target folded into it already answers as the target does for the copy's class,
+         which the original's call passes on: no arm, the same call; differ 2) */
+      int via = ta != tb && st->is_cmethod_copy && cm_fold_host_of(tb) == ta;
+      if (ta != tb && !via &&
           (st->is_cmethod_copy || st->yields || sh->yields || st->entry || sh->entry || nt_ref(nt, a, "block") >= 0 ||
            (args >= 0 && subtree_has_side_effect(c, args)) || cmf_versioned(c, c->scopes[d].class_id, an) ||
            cmf_versioned(c, c->scopes[h].class_id, an)))
@@ -5828,7 +5834,7 @@ static int cmf_walk(Compiler *c, int h, int d, int a, int b) {
       /* (each bound call, an arm where the copy binds another method: the
          check marks a call where any copy's arm is) */
       SP_VEC_ENSURE(g_cmf.arm, g_cmf.carm, g_cmf.narm + 1, 16);
-      g_cmf.arm[g_cmf.narm++] = (CmFoldArm){ a, b, d, tb, ta != tb, 0 };
+      g_cmf.arm[g_cmf.narm++] = (CmFoldArm){ a, b, d, tb, via ? 2 : ta != tb, 0 };
     }
   }
   for (int i = 0; i < nr; i++)
@@ -5853,10 +5859,34 @@ static int cmf_plain_scope(Compiler *c, int s, const unsigned char *loop_callees
          dsm_memo_host(c, s) < 0 && !comp_class_is_module(c, &c->classes[sc->class_id]);
 }
 
+/* The classes a call of copy d's method on runs d for, into out (at most
+   cap): d's own class and each class below it whose class-method table
+   finds d (the receiving class an original passes on may be any of them);
+   their number */
+static int cmf_served(Compiler *c, int d, int *out, int cap) {
+  const Scope *ds = &c->scopes[d];
+  int n = 0;
+  for (int k = 0; k < c->nclasses && n < cap; k++)
+    if (is_descendant(c, k, ds->class_id) &&
+        (k == ds->class_id || cplan_table_method(c, k, ds->name, CT_CMETHOD) == d))
+      out[n++] = k;
+  return n;
+}
+
 /* The original copy d folds into, or -1 (its arms recorded) */
 static int cmf_decide(Compiler *c, int d, const unsigned char *loop_callees) {
   const Scope *ds = &c->scopes[d];
-  if (!ds->is_cmethod_copy || !cmf_plain_scope(c, d, loop_callees) || cmethod_takes_self_cls(c, ds)) return -1;
+  /* (a copy that takes the receiving class is run for each class below its own that finds it, cmf_served: the
+     original's arm for it takes them all; not one that lists the class's methods, nor one a class made at run time
+     may receive, whose key is not one of those classes) */
+  int dsc = ds->is_cmethod_copy ? cmethod_takes_self_cls(c, ds) : 0;
+  if (!ds->is_cmethod_copy || !cmf_plain_scope(c, d, loop_callees) || (dsc & ~1)) return -1;  if (dsc) {
+    int *sv = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
+    int ns = cmf_served(c, d, sv, c->nclasses), rt = 0;
+    for (int i = 0; i < ns && !rt; i++) rt = cplan_rt_site(c, sv[i]);
+    free(sv);
+    if (rt) return -1;
+  }
   int h = -1;
   for (int s = 1; s < d; s++) {
     const Scope *o = &c->scopes[s];
@@ -5870,7 +5900,7 @@ static int cmf_decide(Compiler *c, int d, const unsigned char *loop_callees) {
   if (cmethod_takes_self_cls(c, hs) != 1) return -1;
   if (hs->ret_specialized || ds->ret_specialized) return -1;
   if (cmf_versioned(c, hs->class_id, hs->name) || cmf_versioned(c, ds->class_id, ds->name)) return -1;
-  if (!cmethod_copy_for_override_only(c, h, ds->class_id, hs->class_id)) return -1;
+  if (!cmethod_copy_for_override_only(c, h, ds->class_id, hs->class_id, 1)) return -1;
   ScopeAbi ha = repr_scope_abi(c, h), da = repr_scope_abi(c, d);
   if (ha.ret_void != da.ret_void || ha.has_blk_param || da.has_blk_param || !cmf_repr_same(ha.ret, da.ret) ||
       !cmf_repr_same(repr_of_ret(c, hs), repr_of_ret(c, ds)))
@@ -5901,12 +5931,17 @@ static void cm_fold_plan(Compiler *c, const unsigned char *loop_callees) {
   const char *ck = getenv("SPINEL_CM_FOLD_CHECK");
   g_cmf.check = ck && ck[0] == '1';
   for (int s = 0; s < c->nscopes; s++) g_cmf.host[s] = -1;
-  for (int s = 1; s < c->nscopes; s++) {
-    if (!c->scopes[s].is_cmethod_copy) continue;
-    int h = cmf_decide(c, s, loop_callees);
-    if (h < 0) continue;
-    g_cmf.host[s] = h;
-    g_cmf.is_host[h] = 1;
+  /* (again while one folds: a copy that calls a sibling's copy folds once that copy has, cmf_walk's differ 2) */
+  for (int grew = 1, pass = 0; grew && pass < 8; pass++) {
+    grew = 0;
+    for (int s = 1; s < c->nscopes; s++) {
+      if (!c->scopes[s].is_cmethod_copy || g_cmf.host[s] >= 0) continue;
+      int h = cmf_decide(c, s, loop_callees);
+      if (h < 0) continue;
+      g_cmf.host[s] = h;
+      g_cmf.is_host[h] = 1;
+      grew = 1;
+    }
   }
   if (g_cmf.check) g_cmf.text = sp_xcalloc((size_t)c->nscopes + 1, sizeof(char *));
 }
@@ -5916,16 +5951,24 @@ int cm_fold_emit_arms(Compiler *c, int id, Scope *encl, int smi, const char *key
   int ei = encl ? (int)(encl - c->scopes) : -1;
   if (!g_cmf.is_host || ei < 0 || ei >= g_cmf.n || !g_cmf.is_host[ei]) return 0;
   int n = 0;
+  int *sv = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
   for (int i = 0; i < g_cmf.narm; i++) {
     CmFoldArm *r = &g_cmf.arm[i];
-    if (r->host_call != id || !r->differ || g_cmf.host[r->copy] != ei || r->target == smi) continue;
+    if (r->host_call != id || r->differ != 1 || g_cmf.host[r->copy] != ei || r->target == smi) continue;
     int k = c->scopes[r->copy].class_id;
-    buf_printf(b, "%s == %d ? ", key, k);
+    int ns = cmf_served(c, r->copy, sv, c->nclasses);
+    if (ns == 1) buf_printf(b, "%s == %d ? ", key, sv[0]);
+    else {
+      buf_puts(b, "(");
+      for (int j = 0; j < ns; j++) buf_printf(b, "%s%s == %d", j ? " || " : "", key, sv[j]);
+      buf_puts(b, ") ? ");
+    }
     emit_arm(c, id, encl, r->target, k, b);
     buf_puts(b, " : ");
     r->done++;
     n++;
   }
+  free(sv);
   return n;
 }
 
@@ -5943,11 +5986,18 @@ int cm_fold_marks_call(int id) {
 
 /* Has each arm of copy d been written into its original? (One the original's
    call wrote some other way, or not at all, leaves the copy its own function) */
-static int cm_fold_ready(int d) {
-  for (int i = 0; i < g_cmf.narm; i++)
-    if (g_cmf.arm[i].copy == d && g_cmf.arm[i].differ && !g_cmf.arm[i].done) return 0;
+static int cm_fold_ready_d(int d, int depth) {
+  if (depth > 16) return 0;
+  for (int i = 0; i < g_cmf.narm; i++) {
+    const CmFoldArm *r = &g_cmf.arm[i];
+    if (r->copy != d) continue;
+    if (r->differ == 1 && !r->done) return 0;
+    /* (a call that reaches the sibling's copy through the original's target: that copy's arms written too) */
+    if (r->differ == 2 && (g_cmf.host[r->target] < 0 || !cm_fold_ready_d(r->target, depth + 1))) return 0;
+  }
   return 1;
 }
+static int cm_fold_ready(int d) { return cm_fold_ready_d(d, 0); }
 
 /* (SPINEL_CM_FOLD_CHECK) text from its signature sig on, sig as SIG, each marked call
    (\001 ... \002) one \003, and the class value cls of a copy as _sp_cls */
@@ -5996,8 +6046,13 @@ static void emit_cm_fold_wrapper(Compiler *c, int d, int h, Buf *b) {
   emit_method_signature(c, ds, b);
   emit_method_entry_args(c, ds, &args);
   ScopeAbi abi = repr_scope_abi(c, d);
-  buf_printf(b, " {\n  %s%s(((sp_Class){%d, NULL})%s);\n}\n", abi.ret_void ? "" : "return ",
-             mc_method(c, &c->scopes[h]), ds->class_id, args.p ? args.p : "");
+  /* (a copy that takes the receiving class passes its own on: its arguments lead with it) */
+  if (abi.takes_self_cls)
+    buf_printf(b, " {\n  %s%s(%s);\n}\n", abi.ret_void ? "" : "return ", mc_method(c, &c->scopes[h]),
+               args.p && args.len > 2 ? args.p + 2 : "");
+  else
+    buf_printf(b, " {\n  %s%s(((sp_Class){%d, NULL})%s);\n}\n", abi.ret_void ? "" : "return ",
+               mc_method(c, &c->scopes[h]), ds->class_id, args.p ? args.p : "");
   free(args.p);
 }
 
@@ -23860,9 +23915,18 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
     if (barm == BSUP_STRUCT_AREF) emit_struct_member_by_key_text(c, sc, rt, k0, b);
     else if (barm == BSUP_STRUCT_ASET) emit_struct_store_by_key_text(c, cid, rt, k0, k1, b);
     else {
-      /* (CRuby's: an object of self's own class, each member == the other's) */
-      int to = ++g_tmp;
+      /* (CRuby's: self, or an object of self's own class, each member == the other's. A pair met again
+         inside its own comparison is equal; only a member that can hold an object leads back to it.) */
+      int to = ++g_tmp, tm = 0;
+      for (int i = 0; i < sc->nmembers && !tm; i++) {
+        TyKind mt = sc->ivar_types[i];
+        if (!ty_is_int_or_float(mt) && mt != TY_BOOL && mt != TY_SYMBOL && mt != TY_STRING) tm = ++g_tmp;
+      }
       buf_printf(b, "({ sp_bool _t%d = %s.tag == SP_TAG_OBJ && %s.v.p && %s.cls_id == %s->cls_id;", to, k0, k0, k0, rt);
+      buf_printf(b, " if (_t%d && %s.v.p != (void *)%s", to, k0, rt);
+      if (tm) buf_printf(b, " && !sp_poly_recur_seen(SP_POLY_RECUR_SUPER_EQ, %s, %s.v.p)", rt, k0);
+      buf_puts(b, ") {");
+      if (tm) buf_printf(b, " int _t%d = sp_poly_recur_push(SP_POLY_RECUR_SUPER_EQ, %s, %s.v.p);", tm, rt, k0);
       for (int i = 0; i < sc->nmembers; i++) {
         char fa[300], fb[300];
         snprintf(fa, sizeof fa, "%s->iv_%s", rt, iv_c(sc->ivars[i] + 1));
@@ -23873,7 +23937,8 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
         emit_member_box(c, sc, i, fb, b);
         buf_puts(b, ");");
       }
-      buf_printf(b, " _t%d; })", to);
+      if (tm) buf_printf(b, " sp_poly_recur_pop(_t%d);", tm);
+      buf_printf(b, " } _t%d; })", to);
     }
     buf_puts(b, "; })");
     return;
@@ -26472,6 +26537,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     emit_c_escaped_n(b, g_re.src[i], slen);
     buf_printf(b, "\", %d, %d); }\n", (int)slen, g_re.flg[i]);
   }
+  for (int i = 0; i < g_re.once_count; i++)
+    buf_printf(b, "static mrb_regexp_pattern *sp_re_once_%d = NULL;\n", g_re.once_nid[i]);
   /* sp_tu_init wires the hooks below. When none apply (a trivial program uses
      no symbols, regex, class machinery, or heap globals) neither the function
      nor its main() call is emitted, so the symbol/regex runtime it would pin
@@ -29453,15 +29520,6 @@ static int scope_types_unseen(Compiler *c, int si) {
   if (strncmp(sc->name, "__enum_", 7) == 0) return 1;
   return !scope_written(c, &c->scopes[si]);
 }
-static void scan_mark_subtree(const NodeTable *nt, int root, unsigned char *m, int depth) {
-  if (root < 0 || root >= nt->count || depth > 200 || m[root]) return;
-  m[root] = 1;
-  for (int i = 0, _nr = nt_num_refs(nt, root); i < _nr; i++) scan_mark_subtree(nt, nt_ref_at(nt, root, i), m, depth + 1);
-  for (int i = 0, _na = nt_num_arrs(nt, root); i < _na; i++) {
-    int _an = 0; const int *_ids = nt_arr_at(nt, root, i, &_an);
-    for (int j = 0; j < _an; j++) scan_mark_subtree(nt, _ids[j], m, depth + 1);
-  }
-}
 /* ...nor do the arguments of the FFI and native-binding directives, which
    the analysis reads and no code evaluates (`ffi_func :f, [:int], :int`),
    nor compile-time class-body declarations (`attr_reader :a`, `private :m`,
@@ -29516,8 +29574,8 @@ static unsigned char *scan_dsl_arg_nodes(Compiler *c) {
     if (nt_int(nt, id, "disp_nomethod", 0) && disp_nomethod_out_of_line(c, id)) {
       int ac = 0; const int *av = call_args(nt, id, &ac);
       if (!m) { m = (unsigned char *)calloc((size_t)nt->count + 1, 1); if (!m) return NULL; }
-      scan_mark_subtree(nt, av[2], m, 0);
-      scan_mark_subtree(nt, av[3], m, 0);
+      nt_subtree_mark(nt, av[2], m);
+      nt_subtree_mark(nt, av[3], m);
     }
     if (nt_ref(nt, id, "receiver") >= 0) continue;
     const char *nm = nt_str(nt, id, "name");
@@ -29528,7 +29586,7 @@ static unsigned char *scan_dsl_arg_nodes(Compiler *c) {
        (`def ffi_sink(x) = 0; ffi_sink(puts(:token))`): no directive */
     if (hit && !an_user_method_kinds(c, nm)) {
       if (!m) { m = (unsigned char *)calloc((size_t)nt->count + 1, 1); if (!m) return NULL; }
-      scan_mark_subtree(nt, nt_ref(nt, id, "arguments"), m, 0);
+      nt_subtree_mark(nt, nt_ref(nt, id, "arguments"), m);
       continue;
     }
     /* A pure Ruby class-body declaration skipped by emit_class_body_stmts /
@@ -29587,7 +29645,7 @@ static unsigned char *scan_dsl_arg_nodes(Compiler *c) {
     if (args >= 0 && args < nt->count) m[args] = 1;
     for (int a = 0; a < ac; a++) {
       if (nt_kind(nt, av[a]) == NK_DefNode) continue;
-      scan_mark_subtree(nt, av[a], m, 0);
+      nt_subtree_mark(nt, av[a], m);
     }
   }
   return m;
@@ -35491,6 +35549,7 @@ static void reset_program_emission(void) {
   dnew_share_reset();
   for (int i = 0; i < g_re.count; i++) { free(g_re.name[i]); free(g_re.call[i]); }
   g_re.count = 0;
+  g_re.once_count = 0;
 }
 
 static void emit_program_defines(Compiler *c, Buf *b, ProgramHeader *header) {

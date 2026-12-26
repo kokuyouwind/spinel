@@ -461,6 +461,9 @@ int method_may_lack_block(Compiler *c, int mi);   /* may some call enter mi with
 int call_forwards_own_block(Compiler *c, int cid);
 int yield_value_diverges(Compiler *c, int mi);
 int yield_boxed_site(Compiler *c, int mi);
+int yield_node_diverges(Compiler *c, int node);
+int yield_answer_boxed(Compiler *c, int mi);
+int nt_subtree_yields(const NodeTable *nt, int id, int in_blocks);
 /* Is node `id` the value scope `mi` returns by falling off its end? */
 int node_is_scope_tail(Compiler *c, int mi, int id);
 TyKind yield_aware_elem_ty(Compiler *c, int node);
@@ -548,6 +551,11 @@ void an_block_env(const NodeTable *nt, int block, ANameSet *names, int *yields);
 int an_const_set_call(const NodeTable *nt, int w, const char **name);
 int an_const_set_any(const NodeTable *nt, const int *parent, int n);
 const char *an_literal_name(const NodeTable *nt, int node);   /* a Symbol or String node's text, or NULL */
+int an_visibility_word(const NodeTable *nt, int id);   /* a bare `private`, `module_function`: its BVIS_*, else 0 */
+int an_reopens_builtin(const Compiler *c, int id);
+int an_subtree_param_named(const NodeTable *nt, int root, const char *name);
+int an_paren_tail(const NodeTable *nt, int n);
+void *an_grow(void *p, int n, int *cap, size_t sz);   /* room for one more after n entries of sz bytes */
 int an_aliases_name(Compiler *c, const char *a, const char *b);   /* does the program alias method a or b (b may be NULL), or an alias it cannot read */
 const char *an_block_env_gap(const NodeTable *nt, int block);   /* why a define_method block cannot close over the method around it (it yields to its block), or NULL */
 /* The return type of a call to method `mi`. A method whose body is just a
@@ -933,9 +941,6 @@ int list_module_method(Compiler *c, int id);
    also with a flag the run decides), and no block; 0 for any other (its own methods' form, `(false)`, reads the
    tables) */
 int list_chain_shape(const NodeTable *nt, int id);
-/* Is id a list of a class's own instance methods (`k.instance_methods(false)` and its kin) on a value the run gives,
-   whose arm for each class the value may be reads that class's cells as the list on its constant does? */
-int list_own_class_value(const NodeTable *nt, int id);
 /* ...and `x.public_methods(false)`, an object's list of its class's own public methods, or its private_methods(false)
    or protected_methods(false) (the plan reads their cells as it reads a chain's) */
 int list_own_object_shape(const NodeTable *nt, int id);
@@ -1669,6 +1674,7 @@ void analyze_cond_def_groups(Compiler *c);
 int desugar_vis_section_words(Compiler *c);   /* send(:private) -> private, EV == 5 ? private : public -> the arm */
 int desugar_vis_section_conds(Compiler *c);   /* private if c; def m -> v = 3 if c; def m; private :m if v == 3 */
 int desugar_and_or_defs(Compiler *c);
+int desugar_mixin_stand_ins(Compiler *c);
 int desugar_conditional_defs(Compiler *c);
 int desugar_feature_hook_removes(Compiler *c);
 int desugar_concat_builtin_version(Compiler *c);

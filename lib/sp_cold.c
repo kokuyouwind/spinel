@@ -8259,6 +8259,7 @@ sp_StrIntHash *sp_gc_stat(void) {
   sp_StrIntHash_set(stats, SPL("threshold"), (sp_int)sp_gc_threshold);
   sp_StrIntHash_set(stats, SPL("cycle"), (sp_int)sp_gc_cycle);
   sp_StrIntHash_set(stats, SPL("full_runs"), (sp_int)sp_gc_full_runs);
+  sp_StrIntHash_set(stats, SPL("retired_bytes"), (sp_int)sp_fd_retired_held());
   sp_StrIntHash_set(stats, SPL("remembered"), (sp_int)sp_gc_nremembered);
   sp_StrIntHash_set(stats, SPL("remembered_peak"), (sp_int)sp_gc_rem_peak);
   return stats;
@@ -8889,12 +8890,16 @@ sp_StrArray *sp_get_loaded_features(void) {
   return sp_loaded_features_cache;
 }
 sp_StrArray *sp_load_path_cache = NULL;
+void (*sp_load_path_hook)(void) = NULL;
+int sp_load_path_read = 0;
 sp_StrArray *sp_get_load_path(void) {
   if (!sp_load_path_cache) {
     sp_load_path_cache = sp_StrArray_new();   /* (marked from here: the seeds allocate) */
     for (int i = 0; i < sp_load_seed_n; i++)
       sp_StrArray_push_e(sp_load_path_cache, sp_String_new_shared(sp_sprintf("%s", sp_load_seed_dirs[i])));
   }
+  if (sp_load_path_hook) sp_load_path_hook();
+  sp_load_path_read = 1;
   return sp_load_path_cache;
 }
 /* Ensure a current readable stream, or return 0 at total end of input.
@@ -10108,7 +10113,8 @@ sp_bool sp_str_re_match_p_at(mrb_regexp_pattern *pat, const char *str, sp_int cp
 /* Issue #910: sub(string, hash) -- literal-substring pattern
    with a hash replacement. Replaces only the first match. */
 const char *sp_str_sub_str_str_hash(const char *str, const char *pat, sp_StrStrHash *h) {SP_GC_ROOT_STR(pat);SP_GC_ROOT(h);SP_GC_ROOT_STR(str);
-  if (!str || !pat) return str;
+  if (!pat) sp_re_nil_pattern();
+  if (!str) return str;
   size_t slen = sp_str_byte_len(str), plen = sp_str_byte_len(pat);
   const char *found = sp_bytestr(str, slen, pat, plen);
   if (!found) { if (sp_re_track_last) sp_re_clear_last_match(); return str; }
@@ -10133,7 +10139,8 @@ const char *sp_str_sub_str_str_hash(const char *str, const char *pat, sp_StrStrH
    An empty pattern matches at every character boundary -- every byte of a
    binary String -- as CRuby's does. */
 const char *sp_str_gsub_str_str_hash(const char *str, const char *pat, sp_StrStrHash *h) {SP_GC_ROOT_STR(pat);SP_GC_ROOT(h);SP_GC_ROOT_STR(str);
-  if (!str || !pat) return str;
+  if (!pat) sp_re_nil_pattern();
+  if (!str) return str;
   size_t slen = sp_str_byte_len(str), plen = sp_str_byte_len(pat);
   const char *rep = (h && sp_StrStrHash_has_key(h, pat)) ? sp_StrStrHash_get(h, pat) : &("\xff" "")[1];
   if (!rep) rep = &("\xff" "")[1];
