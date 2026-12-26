@@ -7084,8 +7084,9 @@ static SP_O0_INLINE const char *sp_cmperr_desc(sp_RbVal v) {
   }
 }
 /* An Integer's &, | or ^ operand read out of a box, and a shift count: an
-   Integer is itself, and a Bignum, a Float count or an object keeps the
-   conversion sp_poly_to_i makes. nil, true, false, a String, a Symbol and a
+   Integer is itself, and what sp_int_operand_bad passes is converted or
+   refused by sp_int_operand_rest (a Range, a Time and any other builtin
+   that is no number are refused there). nil, true, false, a String, a Symbol and a
    container are no Integer, and reading them as one answered `1 & true` as
    1: the operator fails to coerce them ("true can't be coerced into
    Integer"; a Float too), the shift to convert them ("no implicit

@@ -50,3 +50,32 @@ TypeError: no implicit conversion of Array into Integer
 false
 true
 true
+4
+2
+TypeError: Range can't be coerced into Integer
+TypeError: no implicit conversion of Range into Integer
+TypeError: no implicit conversion of Range into Integer
+TypeError: Range can't be coerced into Integer
+TypeError: no implicit conversion of Range into Integer
+TypeError: no implicit conversion of Range into Integer
+TypeError: Range can't be coerced into Integer
+TypeError: no implicit conversion of Range into Integer
+TypeError: no implicit conversion of Range into Integer
+TypeError: Time can't be coerced into Integer
+TypeError: no implicit conversion of Time into Integer
+TypeError: no implicit conversion of Time into Integer
+TypeError: Regexp can't be coerced into Integer
+TypeError: no implicit conversion of Regexp into Integer
+TypeError: no implicit conversion of Regexp into Integer
+TypeError: Proc can't be coerced into Integer
+TypeError: no implicit conversion of Proc into Integer
+TypeError: no implicit conversion of Proc into Integer
+TypeError: IO can't be coerced into Integer
+TypeError: no implicit conversion of IO into Integer
+TypeError: no implicit conversion of IO into Integer
+TypeError: Enumerator can't be coerced into Integer
+TypeError: no implicit conversion of Enumerator into Integer
+TypeError: no implicit conversion of Enumerator into Integer
+TypeError: Encoding can't be coerced into Integer
+TypeError: no implicit conversion of Encoding into Integer
+TypeError: no implicit conversion of Encoding into Integer

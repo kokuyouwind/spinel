@@ -40,3 +40,14 @@ n = nil
 t { p n & true }
 t { p n | 1.5 }
 t { p n ^ "s" }
+
+# A builtin with no to_int (a Range, a Time) is no Integer either, and read as 0
+def shl(a, b) = a << b
+def shr(a, b) = a >> b
+t { p shl(1, 2) }
+t { p shr(8, 2) }
+[1..2, 1.0..2.0, "a".."b", Time.at(0), /a/, -> { 1 }, $stdout, [1].each, Encoding::UTF_8].each do |v|
+  t { p [6, v].reduce(:|) }
+  t { p 6 << v }
+  t { p shr(8, v) }
+end

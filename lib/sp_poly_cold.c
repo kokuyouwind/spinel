@@ -4966,10 +4966,15 @@ sp_int sp_num_shift_arg(sp_RbVal v) {
   SP_OWN_INT(v);
   return v.tag == SP_TAG_BIGINT && v.v.p ? sp_bigint_shift_count((sp_Bigint *)v.v.p) : sp_poly_arg_int_chk(v);
 }
-/* sp_poly_bit_operand's rest: v is no Integer and no Float */
+/* sp_poly_bit_operand's rest: v is no Integer and no Float. A shift converts its count as an Integer argument is
+   converted, but a Bignum saturates. &, | and ^ keep sp_poly_to_i for a number and a program's object, and fail to
+   coerce any other */
 sp_int sp_int_operand_rest(sp_RbVal v, int shift) {
-  int num = v.tag == SP_TAG_BIGINT ? v.v.p != NULL : v.tag == SP_TAG_OBJ && (sp_poly_is_rat_kind(v) || v.cls_id == SP_BUILTIN_COMPLEX);
-  return shift && num ? sp_num_shift_arg(v) : sp_poly_to_i(v);
+  if (shift) return sp_num_shift_arg(v);
+  if (v.tag == SP_TAG_ENCODING ||
+      (v.tag == SP_TAG_OBJ && v.cls_id < 0 && !sp_poly_is_rat_kind(v) && v.cls_id != SP_BUILTIN_COMPLEX))
+    sp_int_operand_fail(v, 0);
+  return sp_poly_to_i(v);
 }
 /* An end of an index Range beside its other end: the Range is made first, which compares the two, and a Complex with
    an imaginary part compares with no number */
