@@ -2081,6 +2081,8 @@ void refuse_initialize_call_value(Compiler *c);
 void refuse_readonly_global_write(Compiler *c);
 void mark_overtaken_class_vars(Compiler *c);
 void refine_literal_target_raises(Compiler *c);
+int exc_raise_node(NodeTable *nt, int rc, const char *cls, const char *msg, const char *name,
+                   long long line, long long file);   /* node rc becomes `raise cls, msg` */
 void refuse_cond_core_mixins(Compiler *c);   /* analyze_desugar.c: a builtin module's include or extend under a run-time condition */
 void refuse_conv_hook_at(Compiler *c, int site, int val, const char *hook);   /* analyze_desugar.c: one site of it */
 void refuse_conv_hook_sites(Compiler *c);   /* analyze_desugar.c: an implicit conversion a reopening's hook would not answer */

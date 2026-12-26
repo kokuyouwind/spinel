@@ -9736,6 +9736,8 @@ sp_PolyPolyHash*sp_PolyPolyHash_rehash(sp_PolyPolyHash*h);
 /* A Symbol is its own value, so a Symbol-keyed hash already finds its keys
    by identity; compare_by_identity only sets what the predicate answers. */
 sp_SymPolyHash*sp_SymPolyHash_compare_by_identity(sp_SymPolyHash*h);
+sp_RbVal sp_poly_compare_by_identity(sp_RbVal v);
+sp_bool sp_poly_hash_ident(sp_RbVal v);
 static SP_O0_INLINE sp_bool sp_PolyPolyHash_ident_p(sp_PolyPolyHash*h){if (SP_UNLIKELY(!h)) sp_nil_recv("compare_by_identity?");return h->ident;}
 static SP_O0_INLINE sp_bool sp_SymPolyHash_ident_p(sp_SymPolyHash*h){if (SP_UNLIKELY(!h)) sp_nil_recv("compare_by_identity?");return h->ident;}
 static SP_O0_INLINE sp_bool sp_hash_never_ident_p(const void*h){(void)h;return FALSE;}

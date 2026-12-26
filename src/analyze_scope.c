@@ -847,8 +847,8 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w);
 
 /* Make call node rc `raise <cls>, msg`, its nodes at line ln of file fl
    (0: none given); 0 when a node could not be made */
-static int exc_raise_node(NodeTable *nt, int rc, const char *cls, const char *msg, const char *name,
-                          long long ln, long long fl) {
+int exc_raise_node(NodeTable *nt, int rc, const char *cls, const char *msg, const char *name,
+                   long long ln, long long fl) {
   int ra = nt_new_node(nt, "ArgumentsNode");
   int ne = nt_new_node(nt, "ConstantReadNode"), sn = nt_new_node(nt, "StringNode");
   if (ra < 0 || ne < 0 || sn < 0) return 0;

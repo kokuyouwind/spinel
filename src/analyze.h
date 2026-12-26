@@ -277,6 +277,7 @@ const int *elab_node_parents(Compiler *c, int *n);
    `refine` only), and the environment of node id (an index into Compiler.rf_envs, 0 for none) */
 void rf_stamp(Compiler *c);
 void rf_drop_unactivated(Compiler *c);
+void rf_raise_conditional(Compiler *c);
 int rf_env_of(Compiler *c, int id);
 int prog_stmt_call_executable(Compiler *c, int node, int ci);
 int prog_sclass_call_executable(Compiler *c, int node);

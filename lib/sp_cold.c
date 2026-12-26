@@ -2844,9 +2844,13 @@ sp_bool sp_poly_cbi_p(sp_RbVal v) {
     switch (v.cls_id) {
     case SP_BUILTIN_STR_INT_HASH: case SP_BUILTIN_STR_STR_HASH:
     case SP_BUILTIN_INT_STR_HASH: case SP_BUILTIN_STR_POLY_HASH:
-    case SP_BUILTIN_SYM_POLY_HASH: case SP_BUILTIN_POLY_POLY_HASH:
     case SP_BUILTIN_INT_INT_HASH:
       return FALSE;
+    /* (the two kinds that carry the identity mode answer it) */
+    case SP_BUILTIN_SYM_POLY_HASH: case SP_BUILTIN_POLY_POLY_HASH: {
+      extern sp_bool sp_poly_hash_ident(sp_RbVal v);   /* lib/sp_poly_cold.c */
+      return sp_poly_hash_ident(v);
+    }
     default: break;
     }
   }

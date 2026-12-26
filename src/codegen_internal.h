@@ -4127,6 +4127,8 @@ void emit_root_cstr(Buf *b, int t, const char *init, const char *term);
 void emit_root_cstrf(Buf *b, int t, const char *term, const char *init_fmt, ...)
     __attribute__((format(printf, 4, 5)));
 void emit_root_boxed_node(Compiler *c, int node, int t, const char *term, Buf *b);
+int cg_program_cbi(Compiler *c);
+void emit_hash_ident_copy(Compiler *c, TyKind dt, int dst, TyKind st, int src, Buf *b, int ind);
 void emit_root_ptr_node(Compiler *c, const char *type, int node, int t, const char *term, Buf *b);
 void emit_root_str_node(Compiler *c, int node, int path, int t, const char *term, Buf *b);
 /* root a block-value temp where its block body has an `ensure` (codegen_fold.c) */

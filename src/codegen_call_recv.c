@@ -7441,12 +7441,15 @@ static int emit_hash_merge_general(Compiler *c, int id, int recv, int arg, TyKin
    unrepresentable shapes (CRF_CALL_SHAPE); here we emit the identity variant. */
 static int emit_hash_compare_by_identity(Compiler *c, int id, int recv, TyKind rt, int argc, Buf *b) {
   const NodeTable *nt = c->nt;
-  /* (an arm of a run-time name's dispatch, which the plan does not refuse: it raises where it runs) */
-  if (nt_int(nt, id, "dyn_arm", 0) && cplan_cbi_why(c, id, recv, rt, argc)) {
+  /* (an arm of a run-time name's dispatch, or a Hash of a kind that carries no identity mode, which the plan does
+     not refuse: it raises where it runs) */
+  if (cplan_cbi_why(c, id, recv, rt, argc)) {
     int th = ++g_tmp;
     buf_printf(b, "({ sp_%sHash *_t%d = ", ty_hash_cname(rt), th);
     emit_expr(c, recv, b);
-    buf_printf(b, "; sp_raise_cls(\"NotImplementedError\", \"Hash#compare_by_identity (identity-keyed hashing) is not supported\"); _t%d; })", th);
+    /* (a frozen one raises CRuby's FrozenError first) */
+    buf_printf(b, "; if (_t%d && sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", th, th, th, hash_box_cls(rt));
+    buf_printf(b, " sp_raise_cls(\"NotImplementedError\", \"Hash#compare_by_identity (identity-keyed hashing) is not supported\"); _t%d; })", th);
     return 1;
   }
   refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
@@ -20731,29 +20734,27 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
   const RecvArm *arm = RECV_ARM_FIND(pre_face_arms, name, argc);
   if (arm) {
     switch (arm->op) {
-    case PPF_COMPARE_BY_ID:
-      /* Hash#compare_by_identity switches a hash to identity (equal?/object_id)
-         key comparison. Spinel's hash machinery compares keys by value, so the
-         mutator can't take effect; emitting it as a no-op would silently diverge
-         (subsequent lookups behave as a value-keyed hash). Reject loudly instead.
-         The `compare_by_identity?` predicate is left to report false, which is
-         correct for any hash this mutator never (successfully) ran on. Only a
-         boxed receiver can be a Hash here (a typed one is refused in
-         emit_hash_call), as every other arm of this function assumes: refused on
-         the name alone, a user class's own compare_by_identity was rejected. */
-      /* An arm of a run-time name's dispatch (dyn_arm) runs only when the name
-         is this one, which the program spelling it anywhere gives every such
-         send: it raises NotImplementedError where it runs, the rest of the
-         program going on. */
+    case PPF_COMPARE_BY_ID: {
+      /* Hash#compare_by_identity on a boxed receiver: the mode is set on the Hash it holds, which goes with it
+         (sp_poly_compare_by_identity); a Hash of a kind that carries no mode raises NotImplementedError, anything
+         else the NoMethodError CRuby raises. An arm of a run-time name's dispatch (dyn_arm) is the same call. */
+      TyKind dt = repr_of(c, id).kind == RK_BOXED ? TY_POLY : repr_as_ty(c, id);
+      if (dt == TY_POLY || ty_is_unknown_or_void(dt)) {
+        buf_puts(b, "sp_poly_compare_by_identity(");
+        emit_boxed(c, recv, b);
+        buf_puts(b, ")");
+        return 1;
+      }
+      /* (the value no run reads is of the call's own type: a program's method of the name may give it one) */
       if (nt_int(nt, id, "dyn_arm", 0)) {
-        /* (the value no run reads is of the call's own type: a program's method of the name may give it one) */
-        TyKind dt = repr_of(c, id).kind == RK_BOXED ? TY_POLY : repr_as_ty(c, id);
-        buf_printf(b, "({ sp_raise_cls(\"NotImplementedError\", \"Hash#compare_by_identity (identity-keyed hashing) is not supported\"); %s; })",
-                   dt == TY_POLY || ty_is_unknown_or_void(dt) ? "sp_box_nil()" : default_value(dt));
+        buf_puts(b, "({ (void)sp_poly_compare_by_identity(");
+        emit_boxed(c, recv, b);
+        buf_printf(b, "); %s; })", default_value(dt));
         return 1;
       }
       refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
       break;
+    }
     case PPF_METHODS_REFL:
       /* obj.methods / public_methods / private_methods / singleton_methods on a boxed receiver: the
          list of whichever class of the program it is an instance of

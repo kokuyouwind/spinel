@@ -24080,89 +24080,13 @@ static int cplan_bycount_gap(Compiler *c, int id) {
    matz 2026-11-09). A key of any kind is taken: an instance of a class laid
    out by value never is one, as a stored object is not laid out so
    (an_phase_value_types). */
-/* The hash has to be held in one local or ivar whose every use the
-   compiler sees: each a call on it of a kind that takes no new hash out of
-   it (those keep identity in CRuby). NULL when the use is accepted, else
-   the reason. */
-static const char *cbi_use_ok(Compiler *c, int use, const int *par) {
-  const NodeTable *nt = c->nt;
-  int call = par[use];
-  NodeKind ck = call >= 0 ? nt_kind(nt, call) : NK_NONE;
-  /* `h[k] += 1`, `h[k] ||= v`: an index write reads and stores key k */
-  if ((ck == NK_IndexOperatorWriteNode || ck == NK_IndexOrWriteNode || ck == NK_IndexAndWriteNode) &&
-      nt_ref(nt, call, "receiver") == use)
-    return NULL;   /* (a key of any kind) */
-  if (ck != NK_CallNode || nt_ref(nt, call, "receiver") != use)
-    return "the hash is used other than as a receiver";
-  const char *m = nt_str(nt, call, "name");
-  static const char *const keyed[] = { "[]", "[]=", "store", "fetch", "key?", "has_key?", "include?",
-                                       "member?", "delete", "dig", "slice", NULL };
-  static const char *const plain[] = { "each", "each_pair", "each_key", "each_value", "keys", "values",
-                                       "size", "length", "count", "empty?", "any?", "none?", "all?",
-                                       "delete_if", "keep_if", "reject!", "select!", "filter!", "clear",
-                                       "compare_by_identity", "compare_by_identity?", "freeze", "frozen?",
-                                       "to_a", "map", "flat_map", "each_with_object", "sum", "min_by",
-                                       "max_by", "sort_by", "find", "detect", "default", "nil?", NULL };
-  for (int i = 0; plain[i]; i++) if (m && sp_streq(m, plain[i])) return NULL;
-  for (int i = 0; keyed[i]; i++) if (m && sp_streq(m, keyed[i])) return NULL;
-  return "a method that answers another hash, or one the compiler cannot follow, is called on it";
-}
-
+/* The identity mode is the Hash's own, kept where the Hash goes (an alias, an argument, a box): only the general Hash
+   and the Symbol-keyed one carry it, which every Hash compare_by_identity reaches is built as (IWCU_COMPARE_BY_ID).
+   One of another kind, which no widening reached, raises NotImplementedError where the call runs. */
+const char cplan_cbi_kind_why[] = "its keys are Strings, Integers or Floats";
 static const char *cbi_identity_refusal(Compiler *c, int id, int recv, TyKind rt) {
-  const NodeTable *nt = c->nt;
-  if (rt != TY_POLY_POLY_HASH && rt != TY_SYM_POLY_HASH) return "its keys are Strings, Integers or Floats";
-  const int *par = comp_parent_map(c);
-  /* the holder: `x = <hash>.compare_by_identity`, `@x = ...`, `@x ||= ...`,
-     or `x.compare_by_identity` on the holder itself */
-  int holder_kind = -1; const char *hname = NULL; int hcls = -1; Scope *hsc = NULL;
-  NodeKind rk = nt_kind(nt, recv);
-  int p = par[id];
-  NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_NONE;
-  if (nt_is_lvar_or_ivar_read_kind(rk)) {
-    holder_kind = rk; hname = nt_str(nt, recv, "name");
-  } else if (pk == NK_LocalVariableWriteNode || pk == NK_InstanceVariableWriteNode ||
-             pk == NK_InstanceVariableOrWriteNode || pk == NK_LocalVariableOrWriteNode) {
-    holder_kind = (pk == NK_LocalVariableWriteNode || pk == NK_LocalVariableOrWriteNode)
-                  ? NK_LocalVariableReadNode : NK_InstanceVariableReadNode;
-    hname = nt_str(nt, p, "name");
-  }
-  const char *why = NULL;
-  /* its answer is the hash again: one more name the uses below do not see,
-     unless it is the holder's write or nothing reads it */
-  if (nt_is_lvar_or_ivar_read_kind(rk)) {
-    if (pk != NK_StatementsNode) why = "its answer is used as another name for the hash";
-  }
-  if (!why && !hname) why = "the hash is not held in a local or an instance variable";
-  else if (holder_kind == NK_InstanceVariableReadNode) hcls = comp_ivar_owner(c, rk == NK_InstanceVariableReadNode ? recv : p);
-  else hsc = comp_scope_of(c, id);
-  for (int n = 0; !why && n < nt->count; n++) {
-    NodeKind k = nt_kind(nt, n);
-    const char *nn = nt_str(nt, n, "name");
-    if (!nn || !sp_streq(nn, hname)) continue;
-    int same = holder_kind == NK_InstanceVariableReadNode ? comp_ivar_owner(c, n) == hcls
-                                                          : comp_scope_of(c, n) == hsc;
-    if (!same) continue;
-    if (k == holder_kind) { why = cbi_use_ok(c, n, par); continue; }
-    /* every value stored into the holder is this hash, a new empty one made
-       identity the same way, or nil */
-    int isw = holder_kind == NK_InstanceVariableReadNode
-              ? (k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode ||
-                 k == NK_InstanceVariableOperatorWriteNode || k == NK_InstanceVariableAndWriteNode)
-              : (nt_is_lvar_write_kind(k));
-    if (!isw) continue;
-    int v = nt_ref(nt, n, "value");
-    if (n == p || (v >= 0 && nt_kind(nt, v) == NK_NilNode)) continue;
-    /* a hash made right there, which no other name holds: `{...}` (its keys
-       of the kinds above), `Hash.new(...)`, `... .compare_by_identity` */
-    const char *vn = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
-    int vr = vn ? nt_ref(nt, v, "receiver") : -1;
-    if (vn && sp_streq(vn, "compare_by_identity")) continue;
-    if (vn && sp_streq(vn, "new") && vr >= 0 && nt_kind(nt, vr) == NK_ConstantReadNode &&
-        nt_name_is(nt, vr, SYM_HASH_CLS)) continue;
-    if (v >= 0 && nt_kind(nt, v) == NK_HashNode) continue;   /* (its keys of any kind) */
-    why = "the variable holding it is also given another value";
-  }
-  return why;
+  (void)c; (void)id; (void)recv;
+  return rt != TY_POLY_POLY_HASH && rt != TY_SYM_POLY_HASH ? cplan_cbi_kind_why : NULL;
 }
 /* See call_plan.h. */
 const char *cplan_cbi_why(Compiler *c, int id, int recv, TyKind rt, int argc) {
@@ -24505,14 +24429,12 @@ static const char *cplan_call_shape_why(Compiler *c, int id, char *buf, size_t c
     TyKind rt = comp_recv_type(c, recv);
     if (ty_is_hash(rt) && cplan_reopen_arm(c, id).kind == REOPEN_NONE) {
       const char *cbi_why = cplan_cbi_why(c, id, recv, rt, argc);
-      /* (an arm of a run-time name's dispatch raises NotImplementedError where it runs, emit_hash_compare_by_identity:
-         the rest of the program goes on) */
-      if (cbi_why && !nt_int(nt, id, "dyn_arm", 0)) {
+      /* (a Hash of a kind that carries no identity mode, and an arm of a run-time name's dispatch, raise
+         NotImplementedError where they run, emit_hash_compare_by_identity: the rest of the program goes on) */
+      if (cbi_why && cbi_why != cplan_cbi_kind_why && !nt_int(nt, id, "dyn_arm", 0)) {
         snprintf(buf, cap, "Hash#compare_by_identity (identity-keyed hashing): %s", cbi_why);
         why = buf;
       }
-    } else if (rt == TY_POLY && !nt_int(nt, id, "dyn_arm", 0)) {
-      why = "Hash#compare_by_identity (identity-keyed hashing)";
     }
     break;
   }

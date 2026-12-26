@@ -3,3 +3,4 @@
 h = { a: 1 }
 h.compare_by_identity[:b] = 2
 p h
+p h.compare_by_identity?

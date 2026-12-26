@@ -33,6 +33,8 @@ int sp_bigint_mag_u64(sp_Bigint *b, uint64_t *out);
    alongside sp_marshal.o in RT_MEMBERS). */
 typedef struct sp_PolyPolyHash sp_PolyPolyHash;
 sp_PolyPolyHash *sp_PolyPolyHash_new_cap(sp_int n);
+sp_bool sp_poly_hash_ident(sp_RbVal v);            /* lib/sp_poly_cold.c */
+sp_RbVal sp_poly_compare_by_identity(sp_RbVal v);
 
 /* Inline sp_RbVal constructors (state-free; avoid pulling spinel_rt.h). Heap
    value types (array/hash/complex/rational) go through the vtable instead. */
@@ -424,9 +426,11 @@ static int sp_mar_kwflagged(sp_RbVal v) {
   return sp_marshal_v.hash_kwflagged && sp_json_kind_fn(v) == 2 && sp_marshal_v.hash_kwflagged(v);
 }
 static void sp_mar_w_kwflag(sp_mar_buf *b) { sp_mar_sym(b, "K"); sp_mar_b(b, 'T'); }
+/* (a Hash in the identity mode is the record of Hash as a user class, `C:Hash`, as CRuby writes it) */
 static void sp_mar_w_hash(sp_mar_buf *b, sp_RbVal v) {
   int kw = sp_mar_kwflagged(v);
   if (kw) sp_mar_b(b, 'I');
+  if (sp_poly_hash_ident(v)) { sp_mar_b(b, 'C'); sp_mar_sym(b, "Hash"); }
   sp_mar_w_hash_rec(b, v);
   if (kw) { sp_mar_long(b, 1); sp_mar_w_kwflag(b); }
 }
@@ -821,6 +825,7 @@ typedef struct sp_mar_rd_s {
   sp_mar_fill_fn fill; void *io; char *buf; size_t cbuf;
   sp_mar_open *open;
   sp_mar_open *filling;               /* the containers whose elements are being read, the innermost first */
+  int ident_next;                     /* the next Hash record is of a `C:Hash`: made in the identity mode before its pairs */
   int *mk_part, npart;                /* copies made of such a Hash (sp_mar_memo_refill) */
   const void **part_src;              /* ... and those Hashes, while the refill runs */
   const sp_Fiber *owner;              /* the fiber this load runs in (sp_mar_own) */
@@ -989,6 +994,21 @@ static void sp_mar_ob_note(sp_mar_rd *r, sp_RbVal v, sp_RbVal iv, const char *cn
 static sp_RbVal sp_mar_r_bsub(sp_mar_rd *r, int ivars) {
   sp_RbVal clssym = sp_mar_r0(r);
   const char *cn = (clssym.tag == SP_TAG_SYM && sp_sym_name_fn) ? sp_sym_name_fn((sp_sym)clssym.v.i) : "";
+  /* `C:Hash` is a Hash in the identity mode (sp_mar_w_hash): its record, made one; of its ivars only the flag
+     of Hash.ruby2_keywords_hash is kept, as a plain Hash's */
+  if (!strcmp(cn, "Hash") && (sp_mar_peek(r) == '{' || sp_mar_peek(r) == '}')) {
+    r->ident_next = 1;
+    sp_RbVal h = sp_mar_r(r); SP_GC_ROOT_RBVAL(h);
+    long n = ivars ? sp_mar_rlong(r) : 0;
+    for (long i = 0; i < n; i++) {
+      sp_RbVal k = sp_mar_r0(r); SP_GC_ROOT_RBVAL(k);
+      sp_RbVal val = sp_mar_r(r);
+      if (sp_marshal_v.hash_kwflag && k.tag == SP_TAG_SYM && sp_sym_name_fn && val.tag == SP_TAG_BOOL && val.v.b &&
+          !strcmp(sp_sym_name_fn((sp_sym)k.v.i), "K"))
+        sp_marshal_v.hash_kwflag(h);
+    }
+    return h;
+  }
   sp_RbVal iv = sp_marshal_v.arr_new(); SP_GC_ROOT_RBVAL(iv);
   int ok = 0;
   sp_RbVal v = sp_marshal_v.obj_load ? sp_marshal_v.obj_load(cn, mk_nil(), iv, &ok) : mk_nil();
@@ -1595,6 +1615,7 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
         ? sp_box_obj(sp_PolyPolyHash_new_cap((sp_int)cap), SP_BUILTIN_POLY_POLY_HASH)
         : sp_marshal_v.hash_new();
       SP_GC_ROOT_RBVAL(box);
+      if (r->ident_next) { r->ident_next = 0; sp_poly_compare_by_identity(box); }
       r->objs[id] = box;
       sp_mar_open fill = { id, r->filling };
       r->filling = &fill;

@@ -5931,6 +5931,10 @@ static void cm_fold_plan(Compiler *c, const unsigned char *loop_callees) {
   const char *ck = getenv("SPINEL_CM_FOLD_CHECK");
   g_cmf.check = ck && ck[0] == '1';
   for (int s = 0; s < c->nscopes; s++) g_cmf.host[s] = -1;
+  /* (off: a copy whose override answers another class of object folded too, and a call on that answer had no arm for
+     it. SPINEL_CM_FOLD=1 turns it on.) */
+  const char *on = getenv("SPINEL_CM_FOLD");
+  if (!on || !on[0] || on[0] == '0') return;
   /* (again while one folds: a copy that calls a sibling's copy folds once that copy has, cmf_walk's differ 2) */
   for (int grew = 1, pass = 0; grew && pass < 8; pass++) {
     grew = 0;

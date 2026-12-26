@@ -10676,3 +10676,30 @@ void emit_captured_init(Compiler *c, CgEmitMode mode, int node, const char *ctyp
              (v.p && v.p[0]) ? v.p : (mode == CE_INT ? "0" : mode == CE_BOXED ? "sp_box_nil()" : "NULL"));
   free(v.p);
 }
+
+/* Does the program call Hash#compare_by_identity (written, or an arm of a run-time name's dispatch)? Only then can a
+   Hash be in the identity mode, and a new Hash made of one copy it (CRuby's select, reject, transform_values, ...). */
+/* (one that may run, on a receiver that may be a Hash: a Set's own, in the set package, does not count) */
+int cg_program_cbi(Compiler *c) {
+  static const Compiler *memo_c;
+  static int memo;
+  if (memo_c == c) return memo;
+  memo_c = c;
+  memo = 0;
+  for (int a = an_calls_named_first(c, "compare_by_identity"); a >= 0 && !memo; a = an_calls_named_next(a)) {
+    int sc = c->nscope[a];
+    if (sc < 0 || sc >= c->nscopes || !comp_scope_may_run(c, sc)) continue;
+    int r = nt_ref(c->nt, a, "receiver");
+    TyKind rt = r >= 0 ? repr_as_ty(c, r) : TY_UNKNOWN;
+    if (r < 0 || ty_is_hash(rt) || rt == TY_POLY || ty_is_unknown_or_void(rt)) memo = 1;
+  }
+  return memo;
+}
+/* The identity mode of Hash _t<src> (of kind st) copied onto the new Hash _t<dst> (of kind dt), as a line of b at
+   indent ind, where both kinds carry it and the program can set it (cg_program_cbi) */
+void emit_hash_ident_copy(Compiler *c, TyKind dt, int dst, TyKind st, int src, Buf *b, int ind) {
+  if (!cg_program_cbi(c) || (dt != TY_POLY_POLY_HASH && dt != TY_SYM_POLY_HASH) ||
+      (st != TY_POLY_POLY_HASH && st != TY_SYM_POLY_HASH)) return;
+  emit_indent(b, ind);
+  buf_printf(b, "_t%d->ident = _t%d->ident;\n", dst, src);
+}

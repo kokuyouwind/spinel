@@ -25132,6 +25132,28 @@ sp_PolyPolyHash *sp_PolyPolyHash_rehash(sp_PolyPolyHash *h) {
 }
 sp_SymPolyHash*sp_SymPolyHash_compare_by_identity(sp_SymPolyHash*h){if (SP_UNLIKELY(!h)) sp_nil_recv("compare_by_identity"); if (h->ident)return h;if(sp_gc_is_frozen(h))sp_raise_frozen_hash_at(h,SP_BUILTIN_SYM_POLY_HASH);sp_hash_iter_check_change(h, "compare_by_identity during iteration");h->ident=TRUE;return h;}
 sp_PolyPolyHash*sp_PolyPolyHash_compare_by_identity(sp_PolyPolyHash*h){if (SP_UNLIKELY(!h)) sp_nil_recv("compare_by_identity"); if (h->ident)return h;if(sp_gc_is_frozen(h))sp_raise_frozen_hash_at(h,SP_BUILTIN_POLY_POLY_HASH);sp_hash_iter_check_change(h, "compare_by_identity during iteration");h->ident=TRUE;if(h->len>0)sp_PolyPolyHash_rehash(h);return h;}
+/* Is boxed v a Hash in the identity mode (Hash#compare_by_identity?; only the two kinds below carry it) */
+sp_bool sp_poly_hash_ident(sp_RbVal v) {
+  if (v.tag != SP_TAG_OBJ || !v.v.p) return FALSE;
+  if (v.cls_id == SP_BUILTIN_POLY_POLY_HASH) return ((sp_PolyPolyHash *)v.v.p)->ident;
+  if (v.cls_id == SP_BUILTIN_SYM_POLY_HASH) return ((sp_SymPolyHash *)v.v.p)->ident;
+  return FALSE;
+}
+/* Hash#compare_by_identity on a boxed receiver: the general Hash and the Symbol-keyed one take the mode; a Hash of
+   another kind, which carries none, raises NotImplementedError rather than go on comparing by value */
+sp_RbVal sp_poly_compare_by_identity(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id == SP_BUILTIN_POLY_POLY_HASH)
+    sp_PolyPolyHash_compare_by_identity((sp_PolyPolyHash *)v.v.p);
+  else if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id == SP_BUILTIN_SYM_POLY_HASH)
+    sp_SymPolyHash_compare_by_identity((sp_SymPolyHash *)v.v.p);
+  else if (v.tag == SP_TAG_OBJ && v.v.p && sp_poly_is_hash_kind(v.cls_id)) {
+    if (sp_gc_is_frozen(v.v.p)) sp_raise_frozen_hash_at(v.v.p, v.cls_id);
+    sp_raise_cls("NotImplementedError", "Hash#compare_by_identity (identity-keyed hashing) is not supported on this Hash");
+  }
+  else
+    sp_raise_nomethod(sp_nomethod_msg("compare_by_identity", v));
+  return v;
+}
 
 /* ---- Enumerable on a builtin Array, Hash, Range or Enumerator receiver,
    driven by a real sp_Proc (the header's sp_poly_enum_proc) ----

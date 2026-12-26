@@ -2780,24 +2780,6 @@ spinel: 1 refusal, nothing written
 == test/reject/comparable_copy_unplain_mixin_kernel_name.rb [promote] rc=1
 spinel: test/reject/comparable_copy_unplain_mixin_kernel_name.rb:18: unsupported puts argument: node N (CallNode `qa`) recv=StringNode/ty6 argc=0
 spinel: 1 refusal, nothing written
-== test/reject/compare_by_identity_chained.rb [default] rc=1
-spinel: test/reject/compare_by_identity_chained.rb:8: unsupported Hash#compare_by_identity (identity-keyed hashing): its answer is used as another name for the hash: node N (CallNode `compare_by_identity`) recv=LocalVariableReadNode/ty27 argc=0
-spinel: 1 refusal, nothing written
-== test/reject/compare_by_identity_chained.rb [promote] rc=1
-spinel: test/reject/compare_by_identity_chained.rb:8: unsupported Hash#compare_by_identity (identity-keyed hashing): its answer is used as another name for the hash: node N (CallNode `compare_by_identity`) recv=LocalVariableReadNode/ty27 argc=0
-spinel: 1 refusal, nothing written
-== test/reject/compare_by_identity_chained_aset.rb [default] rc=1
-spinel: test/reject/compare_by_identity_chained_aset.rb:4: unsupported Hash#compare_by_identity (identity-keyed hashing): its answer is used as another name for the hash: node N (CallNode `compare_by_identity`) recv=LocalVariableReadNode/ty27 argc=0
-spinel: 1 refusal, nothing written
-== test/reject/compare_by_identity_chained_aset.rb [promote] rc=1
-spinel: test/reject/compare_by_identity_chained_aset.rb:4: unsupported Hash#compare_by_identity (identity-keyed hashing): its answer is used as another name for the hash: node N (CallNode `compare_by_identity`) recv=LocalVariableReadNode/ty27 argc=0
-spinel: 1 refusal, nothing written
-== test/reject/compare_by_identity_chained_boxed.rb [default] rc=1
-spinel: test/reject/compare_by_identity_chained_boxed.rb:4: unsupported Hash#compare_by_identity (identity-keyed hashing): node N (CallNode `compare_by_identity`) recv=CallNode/ty49 argc=0
-spinel: 1 refusal, nothing written
-== test/reject/compare_by_identity_chained_boxed.rb [promote] rc=1
-spinel: test/reject/compare_by_identity_chained_boxed.rb:4: unsupported Hash#compare_by_identity (identity-keyed hashing): node N (CallNode `compare_by_identity`) recv=CallNode/ty49 argc=0
-spinel: 1 refusal, nothing written
 == test/reject/complex_bignum_component.rb [default] rc=1
 spinel: test/reject/complex_bignum_component.rb:7: a Complex component given an Integer past 64 bits, which no conversion keeps in its sp_float slot
 spinel: 1 refusal, nothing written
