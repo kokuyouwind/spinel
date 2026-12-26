@@ -1,0 +1,70 @@
+# A walk of a blockless gsub or gsub! is the substitution, whatever walks it: each match is replaced by what the
+# walk answers for it, nil from every consumer but each and its kin. The Enumerator walked matches laid out when it
+# was made, and no walk but each and with_index changed the receiver.
+s = +"hello"
+p s.gsub!("l").to_a, s
+s = +"banana"
+p s.gsub!(/an/).map { |m| m.upcase }, s
+s = +"hello"
+p s.gsub!("l").sort, s
+s = +"hello"
+p s.gsub!("l").with_index(1).to_a, s
+s = +"hello"
+s.gsub!(/l/).each_slice(2) { |m| p m }
+p s
+s = +"hello"
+p s.gsub!(/z/).to_a, s
+
+# a walk that stops early leaves the receiver as it is
+s = +"hello"
+p s.gsub!("l").first, s.gsub!("l").include?("l"), s.gsub!("l").map { break 1 }, s
+
+# #next: the substitution ends with the walk, and #feed is the replacement
+e = s.gsub!("l")
+p e.next, e.next, s
+begin
+  e.next
+rescue StopIteration => x
+  p x.result, s
+end
+e = "abc".gsub("b")
+e.next
+e.feed "Q"
+p loop { e.next }
+
+# the receiver and the pattern are read when the walk starts
+s = +"hello"
+e = s.gsub!("l")
+s << "ll"
+p e.to_a, s
+s = +"hello"
+e = s.gsub!("l")
+s.freeze
+begin
+  e.to_a
+rescue FrozenError => x
+  p x.class
+end
+s = +"hello"
+e = s.gsub!("l")
+e.next
+s << "x"
+begin
+  e.next
+rescue RuntimeError => x
+  p x.message
+end
+class Pat
+  def to_str = "l"
+end
+s = +"hello"
+p s.gsub!(Pat.new).to_a, s
+
+# a block runs between the steps: it reads its own match and the receiver as it was
+s = +"hello"
+p s.gsub!(/[el]/).map { [$~.begin(0), s.size] }, s
+p "k=v;a=b".gsub(/(\w)=(\w)/).with_index.map { |_, i| [$1, $2, i] }
+
+# a receiver or a pattern known only at run time
+s = [+"hello", 3][ARGV.size]
+p s.gsub!([/l/, "l"][ARGV.size]).to_a, s
