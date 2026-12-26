@@ -24,6 +24,11 @@ sp_PolyArray *sp_str_gclusters_poly(const char *s);
 sp_PolyArray *sp_enum_items_from(sp_RbVal v);
 sp_int sp_enum_ary_len(sp_RbVal a);
 sp_RbVal sp_enum_ary_at(sp_RbVal a, sp_int i);
+sp_bool sp_enum_hash_recv(sp_RbVal v);
+sp_bool sp_enum_hash_holds(sp_RbVal h, sp_int i, sp_RbVal pair);
+/* (an Enumerator over a Hash is one over an Array of its pairs, but for a #next run, which reads the pairs the Hash has
+   where the run starts: a key deleted during it does not move the ones after it) */
+static sp_bool sp_enum_ary_hashed(const sp_EnumStr *t) { return t->ary_hash; }
 
 /* the Enumerator of a blockless each_char, each_line,
    each_byte or each_codepoint over a shared String holds the String (its
@@ -258,6 +263,7 @@ sp_Enumerator *sp_enum_ary_new(sp_RbVal arr, unsigned char kind, sp_int arg, con
   e->source = arr; e->meth = meth; e->str_tail = TRUE;
   e->yields_pair = kind == SP_ENUM_ARY_PAIRS;
   t->ary = arr; t->ary_snap = snap; t->ary_kind = kind; t->ary_arg = arg; t->has_ary = TRUE;
+  t->ary_hash = sp_enum_hash_recv(arr);
   return e;
 }
 /* (an element is the same one when its box is: a String or an object by
@@ -271,6 +277,10 @@ static sp_bool sp_enum_ary_changed(sp_EnumStr *t) {
   sp_PolyArray *s = t->ary_snap;
   sp_int len = sp_enum_ary_len(t->ary);
   if (!s || s->len != len) return TRUE;
+  if (sp_enum_ary_hashed(t)) {
+    for (sp_int i = 0; i < len; i++) if (!sp_enum_hash_holds(t->ary, i, s->data[i])) return TRUE;
+    return FALSE;
+  }
   for (sp_int i = 0; i < len; i++)
     if (!sp_enum_ary_same(s->data[i], sp_enum_ary_at(t->ary, i))) return TRUE;
   return FALSE;
@@ -285,31 +295,40 @@ static void sp_enum_ary_sync(sp_Enumerator *e) {
   sp_gc_wb((void *)e);
   t->ary_snap = snap; e->items = items;
 }
+/* A copy of e at its start, with no #next run of its own */
+static sp_Enumerator *sp_enum_ary_rewound(sp_Enumerator *e) {
+  e = sp_enum_str_dup(e);
+  e->cursor = 0; e->peeked = FALSE; e->peek_val = sp_box_nil(); e->gen_finished = FALSE;
+  e->feed = sp_box_nil(); e->has_feed = FALSE;
+  sp_enum_str(e)->ary_run = NULL; sp_enum_str(e)->ary_win = NULL;
+  return e;
+}
 /* The Enumerator a walk reads: e, its items laid out again where the Array
    has changed, or, while a #next run of e's is under way or has ended, a
    copy laid out from the Array, so the walk leaves that run's items alone */
 sp_Enumerator *sp_enum_ary_walk(sp_Enumerator *e) {
   SP_GC_ROOT(e);
   sp_EnumStr *t = sp_enum_str(e);
-  if (!t->has_ary || !sp_enum_ary_changed(t)) return e;
+  if (!t->has_ary) return e;
+  if (sp_enum_ary_hashed(t)) {
+    /* (a walk of a Hash's pairs holds them in a copy of its own: one nested in it, or a #next in its block, lays e's
+       out again) */
+    if (e->cursor == 0 && !e->peeked && !e->gen_finished) sp_enum_ary_sync(e);
+    e = sp_enum_ary_rewound(e);
+    sp_enum_ary_sync(e);
+    return e;
+  }
+  if (!sp_enum_ary_changed(t)) return e;
   if (e->cursor > 0 || e->peeked || e->gen_finished) {
-    e = sp_enum_str_dup(e);
-    e->cursor = 0; e->peeked = FALSE; e->peek_val = sp_box_nil(); e->gen_finished = FALSE;
-    e->feed = sp_box_nil(); e->has_feed = FALSE;
-    sp_enum_str(e)->ary_run = NULL; sp_enum_str(e)->ary_win = NULL;
+    e = sp_enum_ary_rewound(e);
   }
   sp_enum_ary_sync(e);
   return e;
 }
 /* A copy of an Enumerator over an Array for a walk of its own that reads the Array with sp_enum_ary_pull, or NULL */
 sp_Enumerator *sp_enum_ary_fresh(sp_Enumerator *e) {
-  if (!e->str_tail || !sp_enum_str(e)->has_ary) return NULL;
-  SP_GC_ROOT(e);
-  e = sp_enum_str_dup(e);
-  e->cursor = 0; e->peeked = FALSE; e->peek_val = sp_box_nil(); e->gen_finished = FALSE;
-  e->feed = sp_box_nil(); e->has_feed = FALSE;
-  sp_enum_str(e)->ary_run = NULL; sp_enum_str(e)->ary_win = NULL;
-  return e;
+  if (!e->str_tail || !sp_enum_str(e)->has_ary || sp_enum_ary_hashed(sp_enum_str(e))) return NULL;
+  return sp_enum_ary_rewound(e);
 }
 /* The #size of an Enumerator over an Array, from the Array's length now,
    as CRuby's size functions count it: the elements, or the slices or
@@ -343,6 +362,10 @@ sp_bool sp_enum_ary_pull(sp_Enumerator *e, sp_bool peek, sp_RbVal *out) {
   SP_GC_ROOT(e);
   sp_EnumStr *t = sp_enum_str(e);
   if (!t->has_ary) return FALSE;
+  if (sp_enum_ary_hashed(t)) {
+    if (e->cursor == 0 && !e->peeked && !e->gen_finished) sp_enum_ary_sync(e);
+    return FALSE;
+  }
   unsigned char k = t->ary_kind;
   if (e->peeked) {
     if (!peek) e->peeked = FALSE;

@@ -1117,7 +1117,7 @@ int builtin_comparable_owns(const char *cls, const char *m) {
    CRuby 4.0 lists them (Enumerable.public_instance_methods(false),
    instance_method(m).arity), less the ones a Method's wrapper does not
    serve yet, whose capture stays the NameError it was: the wrapper's body
-   call found no method (chunk, grep, grep_v, tally, and a Hash's
+   call found no method (chunk, and a Hash's
    collect_concat, drop_while, minmax_by and take_while), did not compile
    (each_with_object) or was refused (lazy), and cycle's raises
    NoMethodError. */
@@ -1131,6 +1131,7 @@ static const struct { const char *m; int a; } sp_enumerable_arity_tbl[] = {
   { "reverse_each", -1 }, { "select", 0 }, { "slice_after", -1 }, { "slice_before", -1 }, { "sort", 0 },
   { "sort_by", 0 }, { "sum", -1 }, { "take", 1 }, { "to_a", -1 }, { "to_h", -1 }, { "to_set", -1 }, { "uniq", 0 }, { "zip", -1 },
   { "chunk_while", 0 }, { "slice_when", 0 }, { "each_with_object", 1 },
+  { "tally", -1 }, { "grep", 1 }, { "grep_v", 1 },
   { NULL, 0 } };
 
 /* Method#arity of one of Enumerable's own methods */

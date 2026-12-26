@@ -15798,6 +15798,28 @@ static int reopen_takes_boxed_self(Compiler *c, int cid) {
   return cn && (sp_streq(cn, "Object") || sp_streq(cn, "Array") ||
                 sp_streq(cn, "Hash") || sp_streq(cn, "Numeric"));
 }
+/* Is selfptr the pointer a value type's initialize holds self through (g_self_deref "->"), where method m takes the
+   value: only an initialize does (a version entry's arm of one: scope_takes_self_by_value) */
+static int arm_self_vptr(Compiler *c, int cid, const Scope *m, const char *selfptr) {
+  return comp_ty_value_obj(c, ty_object(cid)) && g_cg.self.self && sp_streq(selfptr, g_cg.self.self) &&
+         g_cg.self.self_deref && sp_streq(g_cg.self.self_deref, "->") && scope_takes_self_by_value(c, m);
+}
+/* Self of class cid, boxed for a method of class defcls that takes it so (Object's, Numeric's, Array's or Hash's
+   reopening), into b; 0 where defcls's take no boxed self, or selfptr holds it boxed already. An Array or Hash
+   subclass's instance is a typed pointer to its own struct, and a program class's instance one to its own, a value
+   type's the value (vptr: a pointer to it); a String's or another builtin's reopening holds self as the builtin's value. */
+int emit_arm_self_boxed(Compiler *c, int cid, int defcls, const char *selfptr, int vptr, Buf *b) {
+  if (cid < 0 || !reopen_takes_boxed_self(c, defcls)) return 0;
+  if (c->classes[cid].ary_root <= 0 && (cid == defcls || reopen_takes_boxed_self(c, cid))) return 0;
+  if (class_is_exc_reopen(c, cid)) emit_obj_self_box(c, cid, selfptr, b);
+  else if (class_is_builtin_class_reopen(c, cid)) emit_class_self_boxed(c, cid, -1, selfptr, b);
+  else {
+    char v[SP_NAMES_BUF];
+    snprintf(v, sizeof v, vptr ? "(*%s)" : "%s", selfptr);
+    emit_boxed_text(c, ty_object(cid), v, b);
+  }
+  return 1;
+}
 
 static void emit_dispatch_in(Compiler *c, int cid, const char *name,
                              const char *selfptr, int argsNode, int blk_node, Buf *b);
@@ -16107,6 +16129,8 @@ static void disp_eval_param_slot(Compiler *c, const DispParamCtx *P, int k, Disp
       dself = dself_b.p;
     }
   }
+  /* (a method that takes self boxed reads it so in its defaults too) */
+  if (pm && emit_arm_self_boxed(c, P->cid, pm->class_id, P->selfptr, arm_self_vptr(c, P->cid, pm, P->selfptr), &dself_b)) dself = dself_b.p;
   if (pm && pm->kwrest_idx >= 0 && k == pm->kwrest_idx) {
     RenHide kr_h;
     ren_hide(&kr_h, P->pd_ren_base);
@@ -16282,6 +16306,9 @@ static void disp_emit_direct(Compiler *c, int cid, Scope *m, int mi, int defcls,
   int pf_d = m && m->yields ? scope_proc_form_of(c, mi) : -1;
   Scope *callee = pf_d >= 0 ? &c->scopes[pf_d] : m;
   if (pf_d >= 0 && blk_node >= 0) blk_tmp = disp_hoist_blk_proc(c, &blk_node);
+  /* (the clone's boxed answer goes into a slot that keeps its nil, where the call is read with one) */
+  if (pf_d >= 0 && !ret_is_void && oint_kind(ret) && g_nd.call_id >= 0 && repr_opt_producer(c, g_nd.call_id))
+    slot = repr_dispatch_slot(c, g_nd.call_id, ret, 0);
   Buf pf_call = {0};
   Buf *direct_b = b;
   int wrap_o = pf_d < 0 && slot.kind == RK_OPT && m && !method_ret_is_oint(m);
@@ -16291,15 +16318,11 @@ static void disp_emit_direct(Compiler *c, int cid, Scope *m, int mi, int defcls,
                (TyKind)m->ret == ret && g_nd.call_id >= 0 && repr_opt_producer(c, g_nd.call_id);
   if (lift_o) buf_printf(b, "%s(", oint_of(ret));
   if (comp_ty_value_obj(c, ty_object(cid)) || reopen_takes_boxed_self(c, defcls)) {
-    int vptr = comp_ty_value_obj(c, ty_object(cid)) && g_cg.self.self && sp_streq(selfptr, g_cg.self.self) &&
-               g_cg.self.self_deref && sp_streq(g_cg.self.self_deref, "->") && scope_takes_self_by_value(c, callee);
-    if (!vptr && cid >= 0 && reopen_takes_boxed_self(c, defcls) &&
-        (c->classes[cid].ary_root > 0 ||
-         (cid != defcls && !reopen_takes_boxed_self(c, cid) && !comp_ty_value_obj(c, ty_object(cid)) &&
-          !is_builtin_reopen(c->classes[cid].name)))) {
-      buf_printf(b, "%s(", mc_method(c, callee));
-      emit_boxed_text(c, ty_object(cid), selfptr, b);
-    } else buf_printf(b, vptr ? "%s((*%s)" : "%s(%s", mc_method(c, callee), selfptr);
+    int vptr = arm_self_vptr(c, cid, callee, selfptr);
+    Buf xself = {0};
+    if (emit_arm_self_boxed(c, cid, defcls, selfptr, vptr, &xself)) buf_printf(b, "%s(%s", mc_method(c, callee), xself.p);
+    else buf_printf(b, vptr ? "%s((*%s)" : "%s(%s", mc_method(c, callee), selfptr);
+    free(xself.p);
   } else {
     buf_printf(b, "%s((sp_%s *)%s", mc_method(c, callee), arm_self_cname(c, defcls), selfptr);
   }

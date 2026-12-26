@@ -1489,9 +1489,9 @@ static int emit_time_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             buf_puts(b, ", 1000000LL);");
           }
           else if (argc >= 3) {
-            buf_printf(b, " _t%d = sp_time_add_nsec(_t%d, (int64_t)((", ts, ts);
+            buf_printf(b, " _t%d = sp_time_add_units(_t%d, (int64_t)(", ts, ts);
             emit_int_expr(c, argv[1], b);
-            buf_puts(b, ")) * 1000);");
+            buf_puts(b, "), 1000);");
           }
           emit_time_in_zone(c, ts, inv, b);
           return 1;
@@ -1524,10 +1524,10 @@ static int emit_time_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
               buf_printf(b, ", %ldLL); _t%d; })", 1000000000L / mult, ts);
               return 1;
             }
-            buf_printf(b, "; _t%d = sp_time_add_nsec(_t%d, (int64_t)(", ts, ts);
-            { buf_puts(b, "((int64_t)("); emit_int_expr(c, argv[1], b); buf_printf(b, ")) * %ld", mult); }
-            /* a whole unit or more carries into the seconds field (#3704) */
-            buf_printf(b, ")); _t%d; })", ts);
+            buf_printf(b, "; _t%d = sp_time_add_units(_t%d, (int64_t)(", ts, ts);
+            emit_int_expr(c, argv[1], b);
+            /* a whole second or more carries into the seconds field (#3704) */
+            buf_printf(b, "), %ld); _t%d; })", mult, ts);
             return 1;
           }
         }
@@ -1544,16 +1544,17 @@ static int emit_time_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           /* (the unit is checked ahead of the seconds, which are converted last) */
           buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], b);
           buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d)", tv);
-          buf_printf(b, "; %s _t%d = ", num_f ? "sp_float" : "int64_t", tn);
-          if (ur.as_ty == TY_FLOAT && ur.kind != RK_BOXED) emit_expr(c, argv[1], b);
-          else if (ur.as_ty == TY_RATIONAL && ur.kind != RK_BOXED) { buf_puts(b, "sp_rational_to_f("); emit_expr(c, argv[1], b); buf_puts(b, ")"); }
-          else if (num_f) { buf_puts(b, "sp_poly_to_f("); emit_boxed(c, argv[1], b); buf_puts(b, ")"); }
+          buf_printf(b, "; %s _t%d = ", num_f ? "sp_RbVal" : "int64_t", tn);
+          if (num_f) { emit_boxed(c, argv[1], b); buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d)", tn); }
           else { buf_puts(b, "(int64_t)("); emit_int_expr(c, argv[1], b); buf_puts(b, ")"); }
           buf_printf(b, "; int64_t _t%d = sp_time_unit_nsec(", tm);
           emit_boxed(c, argv[2], b);
           buf_printf(b, c->uses_time_conv ? "); SP_TIME_TMP(_t%d) = sp_time_at_num(sp_time_num_v(_t%d))" : "); SP_TIME_TMP(_t%d) = sp_time_at_num(_t%d)", ts, tv);
-          buf_printf(b, "; _t%d = sp_time_add_nsec(_t%d, (int64_t)(_t%d * %s_t%d)); _t%d; })",
-                     ts, ts, tn, num_f ? "(sp_float)" : "", tm, ts);
+          if (num_f)   /* (a Float, Rational or boxed count of the unit, exactly: sp_timev_add_sub_unit) */
+            buf_printf(b, "; _t%d = sp_time_add_sub_unit(_t%d, %s(_t%d), 1000000000LL / _t%d); _t%d; })",
+                       ts, ts, c->uses_time_conv ? "sp_time_num_v" : "", tn, tm, ts);
+          else
+            buf_printf(b, "; _t%d = sp_time_add_units(_t%d, _t%d, _t%d); _t%d; })", ts, ts, tn, tm, ts);
           return 1;
         }
         /* Time.at(sec, usec): the second positional argument is microseconds
@@ -1569,10 +1570,10 @@ static int emit_time_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             buf_printf(b, ", 1000000LL); _t%d; })", ts);
             return 1;
           }
-          buf_printf(b, "; _t%d = sp_time_add_nsec(_t%d, (int64_t)(", ts, ts);
-          { buf_puts(b, "((int64_t)("); emit_int_expr(c, argv[1], b); buf_puts(b, ")) * 1000"); }
+          buf_printf(b, "; _t%d = sp_time_add_units(_t%d, (int64_t)(", ts, ts);
+          emit_int_expr(c, argv[1], b);
           /* a whole second or more carries into the seconds field (#3704) */
-          buf_printf(b, ")); _t%d; })", ts);
+          buf_printf(b, "), 1000); _t%d; })", ts);
           return 1;
         }
         break;

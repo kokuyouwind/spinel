@@ -578,6 +578,7 @@ int proc_literal_calls_in_sight(Compiler *c, int lit);
 int proc_literal_uncalled(Compiler *c, int lit);
 int proc_lit_carrier(Compiler *c, int v, int lit);
 int widen_hash_arg_for_store(Compiler *c, int arg, TyKind hk, TyKind hv);
+int widen_boxed_arrays_of(Compiler *c, int v);
 int pivs_settle_hash_stores(Compiler *c);
 int pivs_hash_stores_widened(Compiler *c);
 int pivs_hold_box_store(Compiler *c);
@@ -1097,6 +1098,8 @@ typedef int (*BlockValueVisit)(Compiler *c, int v, int how, void *ctx);
 int block_site_values(Compiler *c, const BlockSig *s, const int *av, int ac, int at, int rix,
                       BlockValueVisit fn, void *ctx);
 int block_param_values(Compiler *c, int holder, int at, int rix, BlockValueVisit fn, void *ctx);
+int block_param_index_values(Compiler *c, Scope *sc, const char *nm, int rest, int rix,
+                             BlockValueVisit fn, void *ctx);
 int block_settle_types(Compiler *c, int blk, const BlockSig *s,
                        const TyKind *pos, const char *absent, const TyKind *kws);
 int infer_block_params(Compiler *c);

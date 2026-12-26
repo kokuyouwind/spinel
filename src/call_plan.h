@@ -146,6 +146,7 @@ typedef enum {
   BSUP_STRUCT_AREF,   /* Struct#[]: the member the key resolves to */
   BSUP_STRUCT_ASET,   /* Struct#[]=: the member the key resolves to takes the value */
   BSUP_STRUCT_EQ,     /* Struct#== and Data#==: an object of the same class whose members are == */
+  BSUP_STRUCT_EQL,    /* Struct#eql? and Data#eql?: an object of the same class whose members are eql? */
   BSUP_COMP_CLAMP,    /* Comparable#clamp */
   BSUP_COMP_BETWEEN,  /* Comparable#between? */
   BSUP_COMP_OP,       /* Comparable#==, <, <=, > and >= */
@@ -447,7 +448,7 @@ typedef enum { CP_BAM_UNCHECKED, CP_BAM_BUILTIN, CP_BAM_NEVER } CplanBuiltinMiss
 typedef struct { int cls, vis; } CplanCaptureVis;
 typedef struct {
   CplanBuiltinMiss builtin;
-  int *missing, n, class_value;
+  int *missing, n, class_value, class_private;
   CplanCaptureVis *overrides;
   int root_vis, noverrides;
   /* (the classes whose method of the name has cells, a version the run may not have made yet where the capture
@@ -999,6 +1000,10 @@ const LocalVar *cplan_vis_cell_var(Compiler *c, const CallPlan *p);
    itself): the undef has run where it holds *n. NULL where there is none, where the method has another version there,
    and for a cell no emitted code reads. */
 const LocalVar *cplan_undef_cell_var(Compiler *c, int cls, int above, const char *name, int *n);
+/* The cells of the undefs a super_method of a Method of scope mi passes on its way to the class of the method it names
+   (cplan_super_method_target): one that has run, its cell g[i] holding n[i], stops the lookup, and the super_method is
+   nil. How many, at most max. */
+int cplan_super_undefs(Compiler *c, int mi, const LocalVar **g, int *n, int max);
 /* Does a module Object includes have a method `name` of its own, which answers a call on any object while a private
    top-level def of the name has not run? */
 int cplan_object_mixin_answers(Compiler *c, const char *name);
@@ -2402,6 +2407,13 @@ int cplan_super_needs_method_missing(Compiler *c, int id);
 int cplan_cmethod_protected_open(Compiler *c, int id, int owner);
 int cplan_cmethod_visible(Compiler *c, int id, int ci, const char *name);
 int cplan_cmethod_statically_closed(Compiler *c, int id, int k, const char *nm, int mi, const MethodLookup *ml);
+/* What the arms of call id on a class value share when they ask whether class method nm is closed to it: may is 0 where
+   none can be; w is the window the call runs over (analyze.h). Asked once for the call */
+struct ClassValueVis;
+void cplan_class_value_vis(Compiler *c, int id, const char *nm, struct ClassValueVis *q);
+/* ...and class k's arm, whose method is mi: the visibility that refuses the call wherever it runs, SP_VIS_PUBLIC where the
+   call reaches the method, or may (a word that stands after a run of the call, or one the record cannot place) */
+int cplan_class_value_closed(Compiler *c, int id, int k, const char *nm, int mi, const struct ClassValueVis *q);
 /* An inherited Class#new on a constant receiver: SP_VIS_PUBLIC when
    admitted, the refusing visibility otherwise, -1 for any other target.
    Ask fresh during rewriting, as for cplan_const_user. */

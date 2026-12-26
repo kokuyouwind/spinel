@@ -4963,12 +4963,13 @@ static void sp_lower_rows_note(const pm_node_t *node, int id) {
 /* Method name `b` given as a value (a Symbol, a String a reflection is
    given): a row that asks only the name and a receiver (an Enumerable
    alias, to_set) is reached by it as by a call, whatever arguments the
-   call is given (a superset only loads more) */
+   call is given (a superset only loads more); an Enumerator's with_object
+   too, which a send or a Method's call may give its memo */
 static void sp_names_method(SpNames *s, const uint8_t *b, size_t n) {
   sp_names_add(s, "m:", (const char *)b, n);
   const LowerRow *r;
   for (int i = 0; (r = lower_row_at(i)) != NULL; i++)
-    if ((r->recv == LR_RECV_ANY || r->recv == LR_RECV_SOME) && !r->flags && r->argc_min == 0 &&
+    if ((r->recv == LR_RECV_ANY || r->recv == LR_RECV_SOME) && !r->flags && (r->argc_min == 0 || r->family == LR_WITH_OBJECT) &&
         strlen(r->name) == n && memcmp(r->name, b, n) == 0)
       sp_names_add(s, sp_names_target_tag(r->target), r->target, strlen(r->target));
 }

@@ -3703,6 +3703,9 @@ static int range_each_is_external(Compiler *c, int id) {
                  must stay an Enumerator, not materialize to an int array (#3228) */
               sp_streq(m, "with_index") || sp_streq(m, "with_object") ||
               sp_streq(m, "each_with_index") || sp_streq(m, "each_index") ||
+              /* (what every object answers is asked of the Enumerator itself: is_a?, respond_to?, ==, method, tap;
+                 but the instance variable readers, which answer the same for the elements' Array) */
+              (builtin_object_method_known(m) && strncmp(m, "instance_variable", 17) != 0) ||
               /* the forms that answer the RECEIVER: materializing the each
                  would answer the elements instead (#3857). each_entry is
                  renamed to each, so the recorded self-result marks it. */
@@ -16699,7 +16702,7 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
   case BSUP_SUBCLASSES: case BSUP_ANCESTORS: case BSUP_INSTANCE_METHODS: case BSUP_INCLUDED_MODULES: return TY_POLY_ARRAY;
   case BSUP_STRUCT_CONV: return sp_streq(uname, "to_h") ? TY_SYM_POLY_HASH : TY_POLY_ARRAY;
   case BSUP_STRUCT_AREF: case BSUP_STRUCT_ASET: return TY_POLY;
-  case BSUP_STRUCT_EQ: return TY_BOOL;
+  case BSUP_STRUCT_EQ: case BSUP_STRUCT_EQL: return TY_BOOL;
   case BSUP_SUPERCLASS: return TY_CLASS;
   case BSUP_CLASS_TEXT: return TY_STRING;
   /* (a count Class's superclass, subclasses or ancestors does not take raises: typed as the count it takes answers,

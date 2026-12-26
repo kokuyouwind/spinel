@@ -289,6 +289,7 @@ typedef struct {
   sp_int ary_arg;                        /* ...the offset or the group size */
   unsigned char ary_kind;                /* ...SP_ENUM_ARY_* */
   sp_bool has_ary;                       /* ...set: ary is the Array */
+  sp_bool ary_hash;                      /* ...or a Hash, read as the Array of its pairs */
 } sp_EnumStr;
 /* e's fields past the Enumerator's: e->str_tail is set */
 static inline sp_EnumStr *sp_enum_str(sp_Enumerator *e) {

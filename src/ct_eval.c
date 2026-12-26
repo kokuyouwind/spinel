@@ -157,6 +157,11 @@ void ct_env_ivar_set(CtEnv *e, const char *name, CtVal v) {
   l->nw++;
 }
 
+int ct_env_drop_past_raise(CtEnv *e) {
+  if (!e->plain_raise_fx) return 0;
+  while (e->nfx >= e->plain_raise_fx) ct_fx_clear(&e->fx[--e->nfx]);
+  return 1;
+}
 void ct_env_free(CtEnv *e) {
   for (int i = 0; i < e->nivar; i++) free(e->ivar[i].name);
   free(e->ivar);
@@ -2023,8 +2028,10 @@ static void ct_residual_forgets(const NodeTable *nt, CtEnv *e, int stmt, int pla
    the macro, and the macros that called it, hold after it does not run. */
 static int ct_raises(const NodeTable *nt, CtEnv *e, int n) {
   const char *name = nt_kind(nt, n) == NK_CallNode ? nt_str(nt, n, "name") : NULL;
-  return !e->raise_plain && name && (strcmp(name, "raise") == 0 || strcmp(name, "fail") == 0) && nt_ref(nt, n, "block") < 0 &&
-         ct_self_core(nt, e, n, name);
+  int raises = name && (strcmp(name, "raise") == 0 || strcmp(name, "fail") == 0) && nt_ref(nt, n, "block") < 0 &&
+               ct_self_core(nt, e, n, name);
+  if (raises && e->raise_plain && !e->plain_raise_fx) e->plain_raise_fx = e->nfx + 1;
+  return raises && !e->raise_plain;
 }
 
 int ct_exec(const NodeTable *nt, CtEnv *e, int stmts) {

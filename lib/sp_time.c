@@ -71,6 +71,13 @@ sp_Time sp_timev_add_nsec(sp_Time t, int64_t ns) {
   t.tv_nsec = (int32_t)((int64_t)t.tv_nsec + ns % 1000000000LL);
   return sp_timev_norm(t);
 }
+/* t + n units of ns nanoseconds each (a divisor of a second): the whole
+   seconds apart, as a count that fits the word may not in nanoseconds */
+sp_Time sp_timev_add_units(sp_Time t, int64_t n, int64_t ns) {
+  int64_t per = 1000000000LL / ns;
+  if (__builtin_add_overflow(t.tv_sec, n / per, &t.tv_sec)) sp_raise_cls("RangeError", "time out of range");
+  return sp_timev_add_nsec(t, n % per * ns);
+}
 sp_Time sp_timev_at_int(int64_t sec) {
   return (sp_Time){ sec, 0, 0 };
 }
@@ -2291,6 +2298,7 @@ sp_Time *sp_time_now(void) { return sp_time_ref(sp_timev_now()); }
 sp_Time *sp_time_at_int(int64_t sec) { return sp_time_ref(sp_timev_at_int(sec)); }
 sp_Time *sp_time_norm(const sp_Time *t) { return sp_time_ref(sp_timev_norm(*t)); }
 sp_Time *sp_time_add_nsec(const sp_Time *t, int64_t ns) { return sp_time_ref(sp_timev_add_nsec(*t, ns)); }
+sp_Time *sp_time_add_units(const sp_Time *t, int64_t n, int64_t ns) { return sp_time_ref(sp_timev_add_units(*t, n, ns)); }
 sp_Time *sp_time_in_zone_i(const sp_Time *t, int64_t off) { return sp_time_ref(sp_timev_in_zone_i(*t, off)); }
 sp_Time *sp_time_in_zone_s(const sp_Time *t, const char *z) { return sp_time_ref(sp_timev_in_zone_s(*t, z)); }
 sp_Time *sp_time_at_float(double epoch) { return sp_time_ref(sp_timev_at_float(epoch)); }

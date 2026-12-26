@@ -4513,7 +4513,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
   static int g_poly_new_instance_pass = 0;
   if (!g_poly_new_instance_pass && !poly_new_only_for(id) && recv >= 0 && sp_streq(name, "new") &&
       repr_of(c, recv).kind == RK_BOXED && repr_of(c, id).kind == RK_BOXED) {
-    int inst_new = 0;
+    int inst_new = comp_name_reader_any(c, "new");   /* (a Struct's member or an attr_reader of that name too) */
     for (int k = 0; k < c->nclasses && !inst_new; k++) inst_new = call_target(c, -1, k, "new", CT_OWN, NULL) >= 0;
     /* (a receiver with effects, `[Foo.new, 1][0].new`, runs once, into a temp the three reads below read) */
     int hoist = inst_new && subtree_has_side_effect(c, recv), th = hoist ? ++g_tmp : 0, hv = g_argov.n;
@@ -6956,6 +6956,43 @@ static void emit_class_value_eqq(Compiler *c, int recv, int arg, int clt, Buf *b
     buf_printf(b, "; %s; ", dflt);
   buf_puts(b, "})");
 }
+/* The arm of class k, the value in _t<tk>, whose class method `name` call id may not reach, being private or protected
+   (vis): CRuby's NoMethodError, with the receiver and the arguments (hoisted ahead of the switch) staged for it */
+static void emit_cls_value_vis_raise(Compiler *c, int id, int k, const char *name, int vis, int tk, int argc, const int *argv, Buf *b) {
+  int bad = nt_argv_has(c->nt, argv, argc, NT_ARG_BLOCK | NT_ARG_FORWARDING);
+  /* (gathered too past one argument: each box has to be rooted before the next is made) */
+  int gather = !bad && (argc > 1 || nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS));
+  const char *cn = class_ruby_name(c, k) ? class_ruby_name(c, k) : c->classes[k].name;
+  /* (`o.public_method(:m).call`, made a public_send: the capture refuses it, by CRuby's NameError on the singleton
+     class; desugar_method_call_runtime_name) */
+  if (nt_int(c->nt, id, "public_method_call", 0) && nt_str(c->nt, id, "vis_enforce")) {
+    buf_printf(b, "sp_exc_stage_recv(sp_box_class((sp_Class){sp_sclass_id(%d)})); sp_exc_stage_name(", k);
+    emit_str_literal(b, name);
+    buf_printf(b, "); sp_raise_cls(\"NameError\", (&(\"\\xff\" \"method '%s' for class '#<Class:%s>' is %s\")[1])); break;",
+               name, cn ? cn : "?",
+               vis == SP_VIS_PRIVATE ? "private" : "protected");
+    return;
+  }
+  if (gather) {
+    int ta = ++g_tmp;
+    buf_puts(b, "{ ");
+    emit_gather_call_args(c, argv, argc, ta, b);
+    buf_printf(b, " sp_raise_cls(\"NoMethodError\", sp_stage_recv_args_msg((&(\"\\xff\" \"%s method '%s' called for %s %s\")[1]), sp_box_class(_t%d), _t%d->len, _t%d->data)); } break;",
+               vis == SP_VIS_PRIVATE ? "private" : "protected", name,
+               comp_class_is_module(c, &c->classes[k]) ? "module" : "class", cn ? cn : "?", tk, ta, ta);
+    return;
+  }
+  buf_printf(b, "sp_raise_cls(\"NoMethodError\", %s((&(\"\\xff\" \"%s method '%s' called for %s %s\")[1]), sp_box_class(_t%d)",
+             !bad ? "sp_stage_recv_args_msg" : "sp_stage_recv_msg",
+             vis == SP_VIS_PRIVATE ? "private" : "protected", name,
+             comp_class_is_module(c, &c->classes[k]) ? "module" : "class", cn ? cn : "?", tk);
+  if (!bad) {
+    buf_printf(b, ", %d, (sp_RbVal[]){", argc);
+    if (argc) emit_boxed(c, argv[0], b);
+    buf_puts(b, argc ? "}" : "sp_box_nil()}");
+  }
+  buf_puts(b, ")); break;");
+}
 
 static int class_cmp_op_code(const char *op) {
   if (!op) return -1;
@@ -7407,6 +7444,11 @@ static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *n
     cls_update_uret(&uret9, &uret_set9, kr);
   }
   *ncand_out = ncand9;
+  /* (a public_method capture made a public_send: no arms name the method here, and a class's own public_send is not
+     what the capture reaches) */
+  if ((ncand9 || nwrong9) && nt_int(nt, id, "public_method_call", 0) && sp_streq(name, "public_send"))
+    unsupported_feature(c, id, "a public_method name only the run knows, called on a class value in a program where a class "
+                               "defines its own self.public_send");
   if (ncand9 == 0 && core_method_vis("Class", name, 1, NULL) == 1) nwrong9 = 0;
   if (ncand9 == 0 && nwrong9 == 0 && cplan_cls_value_unanswered(c, id, name)) {
     emit_cls_value_nomethod(c, id, recv, NULL, name, b);
@@ -7484,6 +7526,8 @@ static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *n
         snprintf(rraise9, sizeof rraise9, "(sp_exc_stage_recv(sp_box_class(_t%d)), sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s::%s\", sp_class_to_s(_t%d))))", tk9, name + 13, tk9);
       free(wl9.p);
       int rdef9 = 0;
+      ClassValueVis vis9;
+      cplan_class_value_vis(c, id, name, &vis9);
       for (int ai9 = 0; ai9 < narm9; ai9++) {
         int k = arm_k9[ai9], kmi = arm_mi9[ai9];
         if (!c->scopes[kmi].reachable) continue;
@@ -7491,6 +7535,13 @@ static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *n
         int rarm9 = emit_reopen_arm_test(c, kmi, name, rcls9, rraise9, b);
         if (!rarm9) buf_printf(b, " case %d: ", k);
         rdef9 |= rarm9 == 1;
+        /* a private or protected class method the call may not reach from here raises, as the boxed value's arm
+           does; one whose visibility a run of the call may find open keeps its call (cplan_class_value_closed) */
+        int closed9 = rarm9 ? SP_VIS_PUBLIC : cplan_class_value_closed(c, id, k, name, kmi, &vis9);
+        if (closed9 != SP_VIS_PUBLIC) {
+          emit_cls_value_vis_raise(c, id, k, name, closed9, tk9, argc, argv, b);
+          continue;
+        }
         if (!cplan_cls_arm_takes(c, id, kmi, argc, splat9)) {
           char am[600];
           if (splat9) {
@@ -9989,8 +10040,9 @@ int emit_dedit_observer(Compiler *c, int id, Buf *b, void (*emit)(Compiler *, in
    the check a call from outside makes where a visibility edit may have
    taken the method out of its reach (emit_dedit_site). */
 static void emit_dedit_runtime_vis(Buf *b) {
-  /* (the names that have a cell, dedit_settle's, in their order) */
-  buf_puts(b, "static const char *const sp_dedit_names[] = {");
+  /* (the names that have a cell, dedit_settle's, in their order; the count spelled out, as a --jobs split
+     declares the array `extern` in the parts that use it, where sp_dedit_cell_of's sizeof needs it complete) */
+  buf_printf(b, "static const char *const sp_dedit_names[%d] = {", g_de.nnames ? g_de.nnames : 1);
   for (int i = 0; i < g_de.nnames; i++) { buf_puts(b, i ? ", \"" : "\""); emit_c_escaped(b, g_de.names[i]); buf_puts(b, "\""); }
   if (!g_de.nnames) buf_puts(b, "\"\"");
   buf_puts(b, "};\n");

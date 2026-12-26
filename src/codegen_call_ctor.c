@@ -6798,7 +6798,9 @@ static void emit_missing_constructor(Compiler *c, int id, int recv, const char *
     emit_const_lookup_failure(c, recv, b);
     buf_printf(b, "), %s)", ndflt);
   }
-  else buf_printf(b, "(sp_raise_cls(\"NameError\", \"uninitialized constant %s\"), %s)", cn, ndflt);
+  /* (NameError#receiver: Object, the scope a top-level name is looked up in) */
+  else buf_printf(b, "(sp_exc_stage_recv(sp_box_class((sp_Class){%d, NULL})), sp_raise_cls(\"NameError\", \"uninitialized constant %s\"), %s)",
+                  builtin_class_id("Object"), cn, ndflt);
 }
 
 static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, int *out) {

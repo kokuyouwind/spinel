@@ -4025,6 +4025,9 @@ int comp_method_version(Compiler *c, int class_id, const char *name, int is_cm, 
   /* an instance chain ends at Object, whose methods the top level defines */
   if (mi < 0 && class_id >= 0 && !is_cm && (mi = sm_version(c, -1, name, 0, def_node)) < 0)
     mi = sm_version_renamed(c, -1, 0, def_node);
+  /* (or a `class Object` body does) */
+  int oc = mi < 0 && class_id >= 0 && !is_cm ? comp_core_class(c, CORE_OBJECT) : -1;
+  if (oc >= 0 && oc != class_id && ((mi = sm_version(c, oc, name, 0, def_node)) >= 0 || (mi = sm_version_renamed(c, oc, 0, def_node)) >= 0)) dc = oc;
   if (mi >= 0) { IMEMO_DEP_SCOPE(mi); if (def_class) *def_class = dc; }
   return mi;
 }
@@ -8676,12 +8679,11 @@ const char *comp_super_bowner(Compiler *c, const Scope *s, const char *uname) {
 }
 
 /* The proc-form clone scope `s` runs, or -1. A def that was cloned holds its
-   clone (Scope.pf_clone). A yielding def that lost its name to a later one in
-   its class, a reopen or a copy an include makes (pf_by_name), runs the clone
-   of the def that won: the method table's "a name runs its last def", asked
-   here, at the reader's site, as the table's answer for s's own name. That is
-   master's answer; where a call reaches the earlier def it runs the last
-   def's body, owed to the per-site question (one clone per reached version).
+   clone (Scope.pf_clone), a version a call binds by the load record its own.
+   A yielding def that lost its name to a later one in its class and that no
+   call binds so, a reopen or a copy an include makes (pf_by_name), runs the
+   clone of the def that won: the method table's "a name runs its last def",
+   asked here, at the reader's site, as the table's answer for s's own name.
    A version entry of a class that inherits the name defines none of its own
    (its versions are an ancestor's): it runs the clone of the nearest
    ancestor's def, as that ancestor's own entry does. */

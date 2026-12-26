@@ -4987,26 +4987,42 @@ static int ct_def_named(const NodeTable *nt, const char *name, const char *on) {
   return 0;
 }
 /* A node that may raise or leave the statement it is in: any but literals,
-   Strings that interpolate, writes of constants and locals (but the one ud
-   names, if it does: the error a rescue took), reads of a local (of that one
-   alone: another's to_s may raise), its message, inspect, to_s and class, and
-   puts, p, print and warn; but for the error's, only where no def of the
-   program's has the name. */
+   Strings that interpolate, writes of constants and locals (but of a local that
+   holds the error a rescue took, ud's: the reference, and a local a statement of
+   the clause itself copies it to, `t = e`, which may copy it back, `e = t`),
+   reads of a local (of one that holds the error alone: another's to_s may
+   raise), its message, inspect, to_s and class, and puts, p, print and warn;
+   but for the error's, only where no def of the program's has the name. */
+typedef struct { const char *v[8]; int n; } CtErrHolders;
+static int ct_err_held(const CtErrHolders *h, const char *name) {
+  for (int i = 0; h && name && i < h->n; i++) if (sp_streq(h->v[i], name)) return 1;
+  return 0;
+}
 static NtWalkAction ct_may_leave_cb(const NodeTable *nt, int id, int depth, void *ud) {
-  (void)depth;
+  CtErrHolders *h = ud;
   switch (nt_kind(nt, id)) {
   case NK_StatementsNode: case NK_ArgumentsNode: case NK_StringNode: case NK_InterpolatedStringNode: case NK_SymbolNode:
   case NK_IntegerNode: case NK_FloatNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
     return NT_WALK_CONTINUE;
-  case NK_LocalVariableWriteNode: return ud && sp_streq(nt_str(nt, id, "name"), ud) ? NT_WALK_STOP : NT_WALK_CONTINUE;
+  case NK_LocalVariableWriteNode: {
+    const char *nm = nt_str(nt, id, "name");
+    int v = nt_ref(nt, id, "value");
+    int copy = v >= 0 && nt_kind(nt, v) == NK_LocalVariableReadNode && ct_err_held(h, nt_str(nt, v, "name"));
+    /* (a statement of the clause that copies the error: the local holds it from there on) */
+    if (copy && depth == 1) {
+      if (!ct_err_held(h, nm) && h->n < 8) h->v[h->n++] = nm;
+      return ct_err_held(h, nm) ? NT_WALK_SKIP : NT_WALK_STOP;
+    }
+    return ct_err_held(h, nm) ? NT_WALK_STOP : NT_WALK_CONTINUE;
+  }
   case NK_ConstantWriteNode: return NT_WALK_CONTINUE;
-  case NK_LocalVariableReadNode: return !ud || sp_streq(nt_str(nt, id, "name"), ud) ? NT_WALK_CONTINUE : NT_WALK_STOP;
+  case NK_LocalVariableReadNode: return !h || ct_err_held(h, nt_str(nt, id, "name")) ? NT_WALK_CONTINUE : NT_WALK_STOP;
   case NK_CallNode: {
     int rv = nt_ref(nt, id, "receiver"), ac = 0;
     const char *nm = nt_str(nt, id, "name");
     nt_call_args(nt, id, &ac);
     /* (the error's own are Exception's, which no body opens: ct_rescue_takes) */
-    int own = ud && rv >= 0 && nt_kind(nt, rv) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, rv, "name"), ud);
+    int own = h && rv >= 0 && nt_kind(nt, rv) == NK_LocalVariableReadNode && ct_err_held(h, nt_str(nt, rv, "name"));
     if (!nm || nt_ref(nt, id, "block") >= 0 || (!own && ct_def_named(nt, nm, NULL))) return NT_WALK_STOP;
     if (rv < 0) return sp_streq(nm, "puts") || sp_streq(nm, "p") || sp_streq(nm, "print") || sp_streq(nm, "warn") ? NT_WALK_CONTINUE : NT_WALK_STOP;
     return nt_kind(nt, rv) == NK_LocalVariableReadNode && ac == 0 &&
@@ -5055,7 +5071,8 @@ static int ct_rescue_takes(Compiler *c, int beg, int raise) {
     int ref = nt_ref(nt, r, "reference");
     if (ref >= 0 && nt_kind(nt, ref) != NK_LocalVariableTargetNode) return 0;
     const char *err = ref >= 0 ? nt_str(nt, ref, "name") : NULL;
-    if (nt_walk_preorder(nt, nt_ref(nt, r, "statements"), ct_may_leave_cb, (void *)(err ? err : ""))) return 0;
+    CtErrHolders held = { { err }, err ? 1 : 0 };
+    if (nt_walk_preorder(nt, nt_ref(nt, r, "statements"), ct_may_leave_cb, &held)) return 0;
     if (!en) takes = 1;
     for (int i = 0; i < en; i++) {
       if (nt_kind(nt, ev[i]) != NK_ConstantReadNode || !ct_class_as_built(c, nt_str(nt, ev[i], "name"))) return 0;
@@ -5183,6 +5200,9 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   for (int i = 0; i < seeded; i++) seed_nw[i] = e.ivar[i].nw;
   ct_ivs_free(&st);
   int ran = ct_macro_call(nt, &e, call), ok = ran && (!more || (!e.dead && ct_more_needed(&e))), defs = 0;
+  /* (a raise the run reached and left as written, raise_plain, ends the call where it runs: what the run followed
+     past it, a define_method after a check that raises, is not made) */
+  int raises = ran && ct_env_drop_past_raise(&e);
   /* a text effect's statements, grafted now (tid[f], tn[f]): each effect
      carries tn[f] statements, the others one */
   int **tid = sp_xcalloc((size_t)e.nfx + 1, sizeof *tid), *tn = sp_xcalloc((size_t)e.nfx + 1, sizeof *tn);
@@ -5196,7 +5216,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
                 (k == CT_FX_CONST_SET && ct_macro_const_set_ok(c, &e, f, cls, p)));
     if (ok) ok = ct_fx_each_name(&e.fx[f], ct_name_unasked, c);
     }
-  if (ok) ok = (defs > 0 || ct_ran_dm_refusal(nt, &e)) && !ct_macro_core_changed(c, h, e.ran, e.nran) && !ct_relied_redefined(c, nt, &e, tid, tn) &&
+  if (ok) ok = (defs > 0 || raises || ct_ran_dm_refusal(nt, &e)) && !ct_macro_core_changed(c, h, e.ran, e.nran) && !ct_relied_redefined(c, nt, &e, tid, tn) &&
                !ct_ivar_outrun(c, &e);
   if (ok && e.raised) ok = ct_followed_to_raise(&e) && ct_raise_skips_none(c, call, e.raised - 1);
   /* the code each effect carries must run where the call stands; a local

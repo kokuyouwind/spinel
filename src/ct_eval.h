@@ -184,6 +184,9 @@ typedef struct {
   int yields;          /* the expression running is a local's write, whose yield may be an effect */
   char **cvs; int ncvs, ccvs;     /* the class variables the run has set */
   char **gone; int ngone, cgone;  /* the names of locals a loop dropped, which a snapshot may hold */
+  /* with raise_plain, where the run first reached a raise: the count of effects then + 1 (0: none). What the run
+     follows past it did not happen where the raise ends the call */
+  int plain_raise_fx;
   /* how many loop blocks the run is inside: a local read that many scopes
      out is the frame's (ct_exec_call's each) */
   int blk;
@@ -234,6 +237,9 @@ void ct_env_ran(CtEnv *e, const char *cls, const char *meth);
 /* note that a call of meth on self was taken to reach what the record says,
    with the effects that ran so far before it */
 void ct_env_free(CtEnv *e);
+/* With raise_plain, drop what the run did past the first raise it reached (plain_raise_fx): the raise, run as written
+   where the call stands, ends the call first. Returns whether there was one */
+int ct_env_drop_past_raise(CtEnv *e);
 
 /* is nm a method that reads its receiver and changes nothing of it */
 int ct_readonly_call(const char *nm);
