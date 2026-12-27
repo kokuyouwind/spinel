@@ -34,6 +34,7 @@ int        sp_feature_required(const char *name); /* require was actually writte
 int        sp_features_required_count(void);
 /* Add a `-I <dir>` feature search root. */
 void sp_add_feature_root(const char *dir);
+int sp_feature_root_list(const char *const **out);
 
 /* Method visibility (see ClassInfo.vis_names). Default/absent is public. */
 enum { SP_VIS_PUBLIC = 0, SP_VIS_PRIVATE = 1, SP_VIS_PROTECTED = 2 };
@@ -3545,6 +3546,9 @@ void       comp_cmethod_extend_vis_set(ClassInfo *ci, const char *name, int kind
 int        comp_cmethod_vis_declared(Compiler *c, int class_id, const char *name, int *at);
 /* Visibility of `name` declared directly on this class (SP_VIS_PUBLIC if none). */
 int        comp_method_vis(ClassInfo *ci, const char *name);
+/* The visibility of the instance method module_function leaves in module mod: private, or what a word after it gives
+   (`module_function :f; public :f`) */
+int comp_modfn_inst_vis(ClassInfo *mod, const char *name);
 /* Visibility of `name` as resolved up class_id's ancestor chain: the first
    class with an explicit entry wins (a subclass may re-`public` an inherited
    private method), defaulting to SP_VIS_PUBLIC when none records it. */

@@ -269,7 +269,7 @@ struct LoadRecord {
                                            const_seen nodes (lr_const_instance) */
   int const_seen;
   SpStrSet helper_sent;                 /* the `__` names a send of a literal name spells */
-  unsigned char refl_cell_list;         /* ...a method list the version cells may answer, of any name (list_cells_shape's sides: 1 a class's class-side list, 2 its own instance methods'; 4 a chain's list, list_chain_shape: it answers a body's versions by their cells and the rest by the tables) */
+  unsigned char refl_cell_list;         /* ...a method list the version cells may answer, of any name (list_cells_shape's sides: 1 a class's class-side list, 2 its own instance methods'; 8 those of a class the run gives, list_own_class_value; 4 a chain's list, list_chain_shape: it answers a body's versions by their cells and the rest by the tables) */
   unsigned char names_any;              /* ...and one it defines by a name the record cannot read */
   /* ...split by its cause: a definition's (a define_method, alias_method or
      attr_* of a computed name, an eval of a String, a send of one of those),
@@ -5130,7 +5130,8 @@ static int lr_refl_sides(const NodeTable *nt, int n, const char *rn) {
 }
 /* Is call n an instance-method list on a class the run gives (`k.instance_methods`, `k.instance_methods(false)`,
    their public, private and protected kin: a receiver that is no constant and no self)? Its arm for each class
-   the value may hold answers as of the load's end, by the table. */
+   the value may hold reads that class's cells in the own form (list_own_class_value) and the chain's
+   (list_chain_shape); in any other, one with a flag the run decides, it answers as of the load's end, by the table. */
 static int lr_list_class_value_shape(const NodeTable *nt, int n) {
   int recv = nt_kind(nt, n) == NK_CallNode ? nt_ref(nt, n, "receiver") : -1;
   const char *nm = recv >= 0 ? nt_str(nt, n, "name") : NULL;
@@ -5310,7 +5311,11 @@ static void lr_refl_take(Compiler *c) {
       r->refl_cell_list |= (unsigned char)ls;
       continue;
     }
-    if (lr_list_class_value_shape(nt, n) && sp_streq(rn, nt_str(nt, n, "name"))) r->refl_inst_value = 1;
+    if (list_own_class_value(nt, n) && sp_streq(rn, nt_str(nt, n, "name"))) {
+      r->refl_cell_list |= 8;
+      continue;
+    }
+    if (lr_list_class_value_shape(nt, n) && !list_chain_shape(nt, n) && sp_streq(rn, nt_str(nt, n, "name"))) r->refl_inst_value = 1;
     if ((list_chain_shape(nt, n) || list_own_object_shape(nt, n)) && sp_streq(rn, nt_str(nt, n, "name"))) {   /* (a chain's list reads the cells of a body's versions, the tables for the rest) */
       r->refl_cell_list |= 4;
       continue;
@@ -6139,6 +6144,14 @@ int elab_word_elem_cell(Compiler *c, int node, int cls, int k) {
   const char *nm = c->lrec && c->lrec->recorded && cls >= 0 ? elab_word_elem(c->nt, node, k, &def) : NULL;
   return nm && !def && !lr_body_word_cside(c->nt, node) && !lr_word_is_mf(c->nt, node) && !lr_word_defines(c->nt, node, nm, 0) &&
          lr_word_cellable(c, node) && lr_has_state(c, cls, 0, nm, elab_point_of(c, node), 0) == LR_HAS_CELL;
+}
+
+/* See analyze.h. */
+int elab_word_elem_missing(Compiler *c, int node, int cls, int sg, int k) {
+  int def = 0;
+  const char *nm = c->lrec && c->lrec->recorded && cls >= 0 ? elab_word_elem(c->nt, node, k, &def) : NULL;
+  return nm && !def && !lr_word_is_mf(c->nt, node) && !lr_word_defines(c->nt, node, nm, sg) &&
+         lr_has_state(c, cls, sg, nm, elab_point_of(c, node), 0) < 0;
 }
 
 /* ...does the reach (lr_word_reach) of word node end at a name the record knows no method of at the word's point (a name the
@@ -8251,9 +8264,18 @@ static int lr_callee_defines(Compiler *c, const char *name, int direct, int dept
     const LrSite *al = lr_name_range(r->als, r->nals, sizeof *r->als, nm, &nl);
     lr_name_range(r->accs, r->naccs, sizeof *r->accs, nm, &na);
     if (k > 0 && (!nn || (core[k] && (core_method_name_any(nm) || is_load_effect_call(nm))))) return LR_OPAQUE_DEFINES;
-    /* (a method made another way than by a def, an attr form or an alias
-       of a name the source spells, a define_method's, may run anything) */
-    if (nd + na + nl < nn) return LR_OPAQUE_DEFINES;
+    /* (a define_method's or a define_singleton_method's of the name, its body a block written there, does what the
+       block does, as a computed name's: lr_anon_defines) */
+    int ndm = 0, nb = 0;
+    const LrSite *dm = lr_name_range(r->dms, r->ndms, sizeof *r->dms, nm, &ndm);
+    for (int i = 0; i < ndm; i++) nb += nt_kind(c->nt, nt_ref(c->nt, dm[i].node, "block")) == NK_BlockNode;
+    /* (a method made another way than by a def, an attr form, an alias or such a block
+       of a name the source spells may run anything) */
+    if (nd + na + nl + nb < nn) return LR_OPAQUE_DEFINES;
+    for (int i = 0; i < ndm; i++) {
+      int b = nt_ref(c->nt, dm[i].node, "block");
+      if (nt_kind(c->nt, b) == NK_BlockNode && (o = lr_most(o, lr_body_defines(c, b, direct, depth + 1))) == LR_OPAQUE_DEFINES) return o;
+    }
     /* (an attr form's reader reads an instance variable and calls nothing;
        its writer writes one. Wherever the form is, and whether or not the
        walk has reached it: a call before it runs another method of the
@@ -14286,6 +14308,7 @@ static void lr_late_make(Compiler *c) {
     int ls = r->refl_cell_list ? list_cells_shape(c, id) : 0;
     if (!ls && (r->refl_cell_list & 1) && lr_value_sg_list(c->nt, id)) ls = 1;
     int ch = (r->refl_cell_list & 4) && (list_chain_shape(c->nt, id) || list_own_object_shape(c->nt, id));
+    if ((r->refl_cell_list & 8) && list_own_class_value(c->nt, id)) ch = 1;   /* (of any class: lk is unknown below) */
     int rq = !pa && r->refl_respond_query && lr_dynamic_respond_query(c, id, pq, pac, pav);
     int query = !pa && ((r->refl_method_query && lr_dynamic_method_query(c->nt, id, pq, pac, pav)) || rq);
     int all = query || (ls == 1 && (r->refl_cell_list & 1)) || (ls == 2 && (r->refl_cell_list & 2)) || ch;
@@ -18632,11 +18655,22 @@ int elab_own_undef_in_call(Compiler *c, int cls, const char *name) {
   return 0;
 }
 
+/* The lookup of cls's instance method name at p with a mixin's undef kept as a stop: the search's answer, *d the
+   version found, *unsure where a mixin or def may not have run. ELAB_UNKNOWN where the record is not made yet. */
+static int lr_instance_stop_search(Compiler *c, int cls, const char *name, LoadPoint p, const LrDef **d, int *unsure) {
+  *d = NULL;
+  *unsure = 0;
+  if (!lr_ready(c, p) || !name) return ELAB_UNKNOWN;
+  return lr_search_found(c, cls, 0, name, -1, p, p.region < 0, 0, d, 0, unsure, LR_MIXIN_STOPS);
+}
+int elab_undef_stop_at(Compiler *c, int cls, const char *name, LoadPoint p) {
+  const LrDef *d;
+  int unsure, o = lr_instance_stop_search(c, cls, name, p, &d, &unsure);
+  return unsure || o == ELAB_UNKNOWN || (o == ELAB_NO && d && d->kind == LR_UNDEF);
+}
 const LrDef *elab_instance_removal_at(Compiler *c, int cls, const char *name, LoadPoint p) {
-  if (!lr_ready(c, p) || !name) return NULL;
-  const LrDef *d = NULL;
-  int unsure = 0;
-  int o = lr_search_found(c, cls, 0, name, -1, p, p.region < 0, 0, &d, 0, &unsure, LR_MIXIN_STOPS);
+  const LrDef *d;
+  int unsure, o = lr_instance_stop_search(c, cls, name, p, &d, &unsure);
   return !unsure && o == ELAB_NO && d && (d->kind == LR_UNDEF || d->kind == LR_REMOVE) ? d : NULL;
 }
 
@@ -20546,6 +20580,87 @@ static void lr_rta_bind(LrRta *t, int id, const char *by, int rc) {
 }
 
 static void lr_rta_by(LrRta *t, int id, const char *nm, const char *by, const int *av, int ac, int used, int recv, NodeKind rk, int rc);
+/* A value converted to a Proc (`&v`, `v.to_proc`): each position of it that may be a Symbol makes a Proc that calls
+   the method of its name: a literal's that name; a Symbol made at run time (`name.to_sym`, `:"#{x}"`) or one a
+   variable holds, any. (A Symbol a method answers is not seen: `&pick.call`.) */
+static int lr_names_param(const NodeTable *nt, int n, const char *name) {
+  if (n < 0) return 0;
+  const char *ty = nt_type(nt, n), *pn = ty && strstr(ty, "ParameterNode") ? nt_str(nt, n, "name") : NULL;
+  if (pn && sp_streq(pn, name)) return 1;   /* (an anonymous one, `*` or `&`, has no name) */
+  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++) if (lr_names_param(nt, nt_ref_at(nt, n, i), name)) return 1;
+  for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
+    int m = 0;
+    const int *ids = nt_arr_at(nt, n, i, &m);
+    for (int j = 0; j < m; j++) if (lr_names_param(nt, ids[j], name)) return 1;
+  }
+  return 0;
+}
+/* Is a local of this name the compiler's hold of a block operand while the call's others run (bo_hoist)? One call's
+   alone, whose read the parents may not hold yet. */
+static int lr_block_operand_temp(const char *name) { return strncmp(name, "__bo_", 5) == 0; }
+/* Does no parameter of the scope of local read `rd` name its variable, and is each store of that name anywhere a plain
+   assignment? Then the values those assign are all it holds. */
+static int lr_local_stores_plain(Compiler *c, int rd, const char *name) {
+  const NodeTable *nt = c->nt;
+  const int *par = lr_par(c, 1);
+  int lim = c->lrec->n, up = nt_int(nt, rd, "depth", 0), s = par && rd < lim ? par[rd] : -1, any = 0;
+  for (; s >= 0 && s < lim; s = par[s]) {
+    NodeKind k = nt_kind(nt, s);
+    if ((k == NK_BlockNode || k == NK_LambdaNode) && up-- > 0) continue;
+    if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode || k == NK_ProgramNode || nt_is_class_or_mod_kind(k) ||
+        k == NK_SingletonClassNode) break;
+  }
+  if (!lr_block_operand_temp(name) &&
+      (s < 0 || s >= lim || up > 0 || lr_names_param(nt, nt_ref(nt, s, "parameters"), name))) return 0;
+  for (int w = an_local_stores_first(c, name); w >= 0; w = an_local_stores_next(c, name, w), any = 1)
+    if (nt_kind(nt, w) != NK_LocalVariableWriteNode || nt_ref(nt, w, "value") < 0) return 0;
+  return any;
+}
+/* Is value v code its own nodes tell of, never a Symbol: `proc { }`, `lambda { }`, `-> { }`, `Proc.new { }`,
+   `x.to_proc`, `method(:x)`? */
+static int lr_value_is_code(const NodeTable *nt, int v) {
+  if (nt_kind(nt, v) == NK_LambdaNode) return 1;
+  const char *cn = nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
+  if (!cn) return 0;
+  if (is_to_proc_name(cn) || sp_streq(cn, "method")) return 1;
+  int rv = nt_ref(nt, v, "receiver"), blk = nt_ref(nt, v, "block");
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
+  return rv < 0 ? sp_streq(cn, "proc") || sp_streq(cn, "lambda")
+                : is_new_name(cn) && nt_kind(nt, rv) == NK_ConstantReadNode && sp_streq(nt_str(nt, rv, "name"), "Proc");
+}
+/* held: v is what a variable of the program was assigned, where any value the leaves below do not know may be a Symbol */
+typedef struct { LrRta *t; int held, depth; } LrSymLeaf;
+static void lr_rta_symbol_value(LrRta *t, int v, int held, int depth);
+static int lr_rta_symbol_leaf(const VpLeaf *leaf, void *ud) {
+  LrSymLeaf *u = ud;
+  LrRta *t = u->t;
+  const NodeTable *nt = t->c->nt;
+  NodeKind k = leaf->kind == VPK_EXPR ? nt_kind(nt, leaf->node) : NK_NilNode;
+  const char *nm = k == NK_CallNode || k == NK_LocalVariableReadNode ? nt_str(nt, leaf->node, "name") : NULL;
+  if (k == NK_NilNode) return 0;
+  if (k == NK_SymbolNode && nt_str(nt, leaf->node, "value")) {
+    lr_rta_call(t, nt_str(nt, leaf->node, "value"), RQ_INST | RQ_CLASS);
+    return 0;
+  }
+  if (lr_value_is_code(nt, leaf->node)) return 0;
+  if (k == NK_LocalVariableReadNode && nm) {
+    if (sp_streq(nm, "__condb")) return 0;   /* (a dispatching wrapper's own block, its caller's) */
+    if (u->depth < 8 && lr_local_stores_plain(t->c, leaf->node, nm)) {
+      int held = !lr_block_operand_temp(nm);
+      for (int w = an_local_stores_first(t->c, nm); w >= 0; w = an_local_stores_next(t->c, nm, w))
+        lr_rta_symbol_value(t, nt_ref(nt, w, "value"), held, u->depth + 1);
+      return 0;
+    }
+  }
+  if (u->held || k == NK_InterpolatedSymbolNode || k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode ||
+      k == NK_GlobalVariableReadNode || k == NK_ClassVariableReadNode || (k == NK_CallNode && nm && is_symbol_conversion(nm)))
+    lr_rta_all(t, 0);
+  return 0;
+}
+static void lr_rta_symbol_value(LrRta *t, int v, int held, int depth) {
+  LrSymLeaf u = { t, held, depth };
+  for_each_value_position(t->c->nt, v, VP_AND_LEFT | VPS_ALL, lr_rta_symbol_leaf, &u);
+}
 static void lr_rta_node(LrRta *t, int id) {
   const NodeTable *nt = t->c->nt;
   const char *nm, *by;
@@ -20615,7 +20730,12 @@ static void lr_rta_node(LrRta *t, int id) {
       an = nt_ref(nt, id, "expression");
       nm = an >= 0 && nt_kind(nt, an) == NK_SymbolNode ? nt_str(nt, an, "value") : NULL;
       if (nm) lr_rta_call(t, nm, RQ_INST | RQ_CLASS);
-      else lr_rta_all(t, 1);
+      else {
+        lr_rta_all(t, 1);
+        /* (and a value that may be a Symbol the walk does not read, `&name.to_sym`, `&s`, a Proc calling the method
+           of its name: not the def's own block passed on) */
+        if (an >= 0 && !lr_block_passed_on(t->c, id, 1)) lr_rta_symbol_value(t, an, 0, 0);
+      }
       if (lr_rta_ctor(t, nm)) {   /* `&:new`: objects of whatever classes are yielded */
         is_new_name(nm) || is_allocate_name(nm) ? lr_rta_any(t) : lr_rta_any_core(t);
         lr_rta_call(t, "initialize", RQ_INST);
@@ -20677,6 +20797,7 @@ static void lr_rta_by(LrRta *t, int id, const char *nm, const char *by, const in
   if (by != nm) lr_rta_call(t, nm, RQ_INST | RQ_CLASS);   /* send itself, which the program may define */
   for (int i = 0; i + 1 < used; i++) lr_rta_call(t, vis_arg_name(nt, av[i]), RQ_INST | RQ_CLASS);   /* (and a send it sends) */
   if (rk == NK_SymbolNode && is_proc_conversion_name(nm)) lr_rta_call(t, nt_str(nt, recv, "value"), RQ_INST | RQ_CLASS);
+  else if (recv >= 0 && is_to_proc_name(nm)) lr_rta_symbol_value(t, recv, 0, 0);   /* (as `&s`) */
   /* inject(:op) and inject(init, :op) call the method the Symbol names on the elements, as `&:op` does */
   if (is_reduce_alias(nm) && ac >= 1 && ac <= 2 && nt_kind(nt, av[ac - 1]) == NK_SymbolNode && nt_str(nt, av[ac - 1], "value"))
     lr_rta_call(t, nt_str(nt, av[ac - 1], "value"), RQ_INST | RQ_CLASS);
@@ -22165,8 +22286,10 @@ static unsigned lr_unsettled_tables(Compiler *c, int cls, const int *owners, int
     const Scope *sc = &c->scopes[si];
     /* (a method the compiler synthesizes, name_is_synth_method, is no method a listing holds: no reflection's to settle;
        nor is a version entry, ENTRY_DISPATCH, which forwards to the versions the histories hold under the method's
-       name, but no lookup by name answers: its def, one a pass made, has no point) */
-    if (sc->class_id < 0 || sc->is_cmethod || !sc->name || name_is_synth_method(c, sc->name) || sc->entry == ENTRY_DISPATCH)
+       name, but no lookup by name answers: its def, one a pass made, has no point; nor is a method made of an attr_*
+       call's version, register_attr_versions, whose history entry is the call's) */
+    if (sc->class_id < 0 || sc->is_cmethod || !sc->name || name_is_synth_method(c, sc->name) || sc->entry == ENTRY_DISPATCH ||
+        sc->attr_version || sc->accessor_decl)
       continue;
     int core = lr_core_owner(c, sc->class_id), own = sc->class_id == cls ? (lr_scope_mixed_in(sc) ? 2 : 1) : 0;
     for (int o = 0; o < n && !own; o++) own = owners[o] == sc->class_id ? 2 : 0;

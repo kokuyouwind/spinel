@@ -753,6 +753,7 @@ void register_removes(Compiler *c);
 int is_c_ident(const char *s);
 int is_c_ident_u8(const char *s);
 void register_globals_consts(Compiler *c);
+void desugar_method_singleton_define(Compiler *c);
 int ffi_arg_int(const NodeTable *nt, int nid);
 TyKind ffi_spec_to_ty(const char *spec);
 void register_ffi_decls(Compiler *c);
@@ -942,6 +943,9 @@ int list_module_method(Compiler *c, int id);
    also with a flag the run decides), and no block; 0 for any other (its own methods' form, `(false)`, reads the
    tables) */
 int list_chain_shape(const NodeTable *nt, int id);
+/* Is id a list of a class's own instance methods (`k.instance_methods(false)` and its kin) on a value the run gives,
+   whose arm for each class the value may be reads that class's cells as the list on its constant does? */
+int list_own_class_value(const NodeTable *nt, int id);
 /* ...and `x.public_methods(false)`, an object's list of its class's own public methods, or its private_methods(false)
    or protected_methods(false) (the plan reads their cells as it reads a chain's) */
 int list_own_object_shape(const NodeTable *nt, int id);
@@ -1295,6 +1299,7 @@ int desugar_class_eval_value_hoist(Compiler *c);
 int desugar_iter_block_vis_words(Compiler *c);
 int desugar_kernel_reopen(Compiler *c);
 int desugar_top_public_object(Compiler *c);
+int desugar_object_new_block_ivars(Compiler *c);
 int is_builtin_module_mixin_name(const char *leaf);
 const char *builtin_explicit_mixin_name(const NodeTable *nt, int st, int *is_sclass);
 int toplevel_include_object_eligible(Compiler *c, int st);
@@ -2087,7 +2092,7 @@ void expand_struct_forwarding_super(Compiler *c);
 void refuse_super_init_value(Compiler *c);
 void mark_captured_init_values(Compiler *c);
 void refuse_initialize_call_value(Compiler *c);
-void refuse_readonly_global_write(Compiler *c);
+void refuse_load_path_alias(Compiler *c);
 void mark_overtaken_class_vars(Compiler *c);
 void refine_literal_target_raises(Compiler *c);
 int exc_raise_node(NodeTable *nt, int rc, const char *cls, const char *msg, const char *name,

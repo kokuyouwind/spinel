@@ -4597,7 +4597,7 @@ int emit_block_cond_next(Compiler *c, int block, int indent, Buf *out) {
 /* The statements of block body `body` but its tail, into `b` at `indent`
    (one line each, or, with `sep`, inline, each followed by it), with the
    body's own `redo` label: a redo re-runs the step without the locals'
-   reset or the parameter rebindings (block_param_rebind_len), so the label
+   reset or the parameter rebindings (cplan_block_param_rebind_len), so the label
    goes after them. With no label of its own a redo fell back to
    `continue`, which left the block as `next` does (or jumped to an
    enclosing loop's label). Returns the label, pushed on the redo stack,
@@ -4607,7 +4607,7 @@ int emit_iter_step_stmts(Compiler *c, int body, Buf *b, int indent, const char *
   const NodeTable *nt = c->nt;
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   int rd_lbl = (body >= 0 && vp_first_jump(nt, body, VJ_REDO) >= 0) ? redo_label_push(body) : 0;
-  int rd_head = rd_lbl ? block_param_rebind_len(nt, body) : 0;
+  int rd_head = rd_lbl ? cplan_block_param_rebind_len(nt, body) : 0;
   /* (the body's own calls, as emit_iter_loop_stmts reads them: inside a
      dispatch's builtin arm a program class still owns their names -- an
      `inject` block's `x.to_str` took String's row and wrote its C string
@@ -6484,6 +6484,7 @@ static int emit_collect_poly_expr(Compiler *c, int id, int recv, int block, cons
   emit_indent(g_pre, g_indent);
   emit_poly_iter_obj_reject_as(c, id, trecv2, name, enum_walk_name(c, id, recv, name), g_pre);
   emit_walk_arity_raise(c, id, recv, name, trecv2, g_indent, g_pre);
+  emit_range_sub_walk(c, id, trecv2, g_pre);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "sp_poly_iter_check(_t%d, \"%s\");\n", trecv2, enum_walk_name(c, id, recv, name));
   const char *restn2 = block_rest_name(c, block);
