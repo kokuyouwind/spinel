@@ -43,3 +43,7 @@ p Math.gamma(0.0)
 bases = [2, "x"]
 p 10.fdiv(bases.first)
 p 2.5.fdiv(bases.first)
+
+# At an integer from 1 to 23 the answer is the exact factorial, also when the
+# argument is known only at run time (a C library's tgamma may round it).
+(1..23).each { |n| p Math.gamma(n) }

@@ -515,8 +515,17 @@ static inline sp_float sp_math_acosh(sp_float x){if(x<1.0)sp_raise_cls("Math::Do
 static inline sp_float sp_math_atanh(sp_float x){if(x<-1.0||x>1.0)sp_raise_cls("Math::DomainError","Numerical argument is out of domain - atanh");return atanh(x);}
 /* gamma has poles at the non-positive integers, but CRuby only raises at the
    NEGATIVE integers (gamma(0.0) is +Infinity, gamma(-0.0) -Infinity, which
-   tgamma already yields); negative non-integers are in-domain. */
-static inline sp_float sp_math_gamma(sp_float x){if(x<0.0&&x==floor(x))sp_raise_cls("Math::DomainError","Numerical argument is out of domain - gamma");return tgamma(x);}
+   tgamma already yields); negative non-integers are in-domain.
+   At the integers 1..23 the answer is the exact factorial, as CRuby's
+   fact_table gives it: a libm tgamma may be a few ulp off there. 22! is the
+   last factorial a double holds exactly, so the product never rounds. */
+static inline sp_float sp_math_gamma(sp_float x){
+  if(x==floor(x)){
+    if(x<0.0)sp_raise_cls("Math::DomainError","Numerical argument is out of domain - gamma");
+    if(x>=1.0&&x<=23.0){double f=1.0;for(int i=2;i<(int)x;i++)f*=i;return (sp_float)f;}
+  }
+  return tgamma(x);
+}
 
 
 /* ---- Class object ----
