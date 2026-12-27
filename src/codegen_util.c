@@ -4177,10 +4177,11 @@ int unsup_message(Compiler *c, int id, const char *what, int self_ci, char *msg,
           return CR_NOMETHOD;
         }
       }
-      /* A Class value no class answers: `searched_model.none` where the method
-         returns `Story` or `Comment` and neither defines `self.none`. CRuby
-         raises NoMethodError when it is reached; say that rather than the
-         node dump. A name Module/Class itself has is a spinel gap instead. */
+      /* A class method no class of the program is seen to define, which the
+         call layer could not prove missing (cplan_const_cmethod_unanswered
+         raises there): a builtin's (`remove_const`, `load`), or one the
+         program may make while it runs (`define_singleton_method(name)`).
+         The words name the gap, not a NoMethodError CRuby may not raise. */
       if (rvt == TY_CLASS) {
         static const char *const module_surface[] = {
           "new", "allocate", "superclass", "name", "to_s", "inspect", "ancestors",
@@ -4197,8 +4198,12 @@ int unsup_message(Compiler *c, int id, const char *what, int self_ci, char *msg,
         int ncc = 0;
         comp_cmethod_candidates(c, mname, &ncc);
         if (ncc == 0 && !builtin_object_method_known(mname) && !str_in(mname, module_surface)) {
-          snprintf(msg, cap, "undefined method '%s' for a Class: no class in the program defines a class method '%s' (NoMethodError)", mname, mname);
-          return CR_NOMETHOD;
+          if (cplan_class_builtin_answers(mname))
+            snprintf(msg, cap, "calling '%s' on a class is not supported in this form: CRuby's own method answers it", mname);
+          else
+            snprintf(msg, cap, "a call of the class method '%s' is not supported here: no class is seen to define it at compile time, "
+                               "and one the program makes while it runs cannot be ruled out", mname);
+          return CR_NOMETHOD;   /* (a caller that can raise for the call does: arg_static_nomethod) */
         }
       }
       if (ty_is_object(rvt)) {
@@ -4392,6 +4397,12 @@ static void emit_const_recv_class(Compiler *c, int par, Buf *b) {
   if (repr_of(c, par).kind == RK_BOXED) { buf_puts(b, "sp_unbox_class("); emit_boxed(c, par, b); buf_puts(b, ")"); }
   else emit_expr(c, par, b);
 }
+/* The presence test of class ci: its flag, or, for one whose autoload kept a LoadError, that too: the name stays
+   registered, so defined? and const_defined? find it */
+void emit_class_present(Compiler *c, int ci, Buf *b) {
+  if (c->classes[ci].au_err) buf_printf(b, "(sp_class_present_%d || gv___spinel_au_err_%d)", ci, c->classes[ci].au_err);
+  else buf_printf(b, "sp_class_present_%d", ci);
+}
 static void emit_const_read_open_checked(Compiler *c, int id, ConstReadEffect ce, Buf *b) {
   const LocalVar *lv = ce.presence;
   if (ce.mixin_guard) {
@@ -4401,6 +4412,9 @@ static void emit_const_read_open_checked(Compiler *c, int id, ConstReadEffect ce
   }
   if (ce.class_presence) {
     SP_NAME(nmn); const char *nm = const_read_name(c, id, &nmn);
+    int ae = c->classes[ce.class_presence - 1].au_err;
+    /* (the LoadError its autoload's load raised, each time the constant is used) */
+    if (ae) buf_printf(b, "((gv___spinel_au_err_%d ? sp_raise_exc((sp_Exception *)gv___spinel_au_err_%d) : (void)0), ", ae, ae);
     buf_printf(b, "((sp_class_present_%d ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s\")), ", ce.class_presence - 1, nm);
   }
   if (!lv) return;
@@ -4431,7 +4445,7 @@ void emit_const_read_open(Compiler *c, int id, const LocalVar *lv, Buf *b) {
 }
 static void emit_const_read_close_checked(Compiler *c, int id, ConstReadEffect ce, Buf *b) {
   if (ce.presence) buf_puts(b, const_recv_held(c, id) >= 0 ? "; })" : ")");
-  if (ce.class_presence) buf_puts(b, ")");
+  if (ce.class_presence) buf_puts(b, c->classes[ce.class_presence - 1].au_err ? "))" : ")");
   if (ce.mixin_guard) buf_puts(b, ")");
 }
 void emit_const_read_close(Compiler *c, int id, const LocalVar *lv, Buf *b) {
@@ -9428,6 +9442,16 @@ TyKind cg_natural_type(Compiler *c, int id) {
   an_pure_read_begin();
   TyKind t = infer_uncached(c, id);
   an_pure_read_end();
+  return t;
+}
+/* The type an arm's own text of call `id` has (cg_natural_type): inside the
+   call's break wrapper the values the block's breaks carry go to the
+   wrapper's slot (emit_brk_wrapped_call), so they are left out. */
+TyKind cg_arm_type(Compiler *c, int id) {
+  int sv = c->an.infer_ignore_brk;
+  if (g_cg.loop.brk_skip_id == id) c->an.infer_ignore_brk = 1;
+  TyKind t = cg_natural_type(c, id);
+  c->an.infer_ignore_brk = sv;
   return t;
 }
 /* Whether class `cid` or a class below it answers nil from its class method

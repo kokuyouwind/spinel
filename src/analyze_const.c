@@ -959,6 +959,7 @@ int an_class_needs_presence(Compiler *c, int ci) {
       is_builtin_exception_name(c->classes[ci].name)) return 0;
   /* (a singleton class the passes made for one object, `def U.inspect`, is no constant of the program) */
   if (c->classes[ci].is_singleton_of || c->object_standin == ci + 1) return 0;
+  if (c->classes[ci].au_err) return 1;   /* (its autoload's load may have raised a LoadError, before the header or after) */
   int node = c->classes[ci].def_node;
   if (node >= 0 && nt_kind(c->nt, node) == NK_ConstantPathWriteNode) return 1;
   /* (a builder under a condition, `K = Class.new { } unless defined?(K)`, or a
@@ -1082,7 +1083,7 @@ static int class_presence_at(Compiler *c, int id, int ci, int plain, int program
   for (; own >= 0 && !in_own; own = c->classes[own].enclosing_class) in_own = own == ci;
   if (nt_kind(c->nt, def) != NK_ConstantPathWriteNode) {
     if (in_own) return 0;
-    if (header_in_unplaced_file(c, ci)) return ci + 1;
+    if (c->classes[ci].au_err || header_in_unplaced_file(c, ci)) return ci + 1;
     /* a read that can run ahead of the header (top-level code, BEGIN, a
        method or a proc made before it), or after one that may not have run
        (under a condition), asks its flag */

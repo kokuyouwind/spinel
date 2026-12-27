@@ -4025,6 +4025,9 @@ int comp_method_version(Compiler *c, int class_id, const char *name, int is_cm, 
   /* an instance chain ends at Object, whose methods the top level defines */
   if (mi < 0 && class_id >= 0 && !is_cm && (mi = sm_version(c, -1, name, 0, def_node)) < 0)
     mi = sm_version_renamed(c, -1, 0, def_node);
+  /* (or a `class Object` body does) */
+  int oc = mi < 0 && class_id >= 0 && !is_cm ? comp_core_class(c, CORE_OBJECT) : -1;
+  if (oc >= 0 && oc != class_id && ((mi = sm_version(c, oc, name, 0, def_node)) >= 0 || (mi = sm_version_renamed(c, oc, 0, def_node)) >= 0)) dc = oc;
   if (mi >= 0) { IMEMO_DEP_SCOPE(mi); if (def_class) *def_class = dc; }
   return mi;
 }
@@ -4794,6 +4797,12 @@ int comp_method_vis(ClassInfo *ci, const char *name) {
   if (!name) return SP_VIS_PUBLIC;
   int i = vis_find(ci, name);
   return i >= 0 ? ci->vis_kinds[i] : SP_VIS_PUBLIC;
+}
+
+/* See compiler.h. */
+int comp_modfn_inst_vis(ClassInfo *mod, const char *name) {
+  int i = name ? vis_find(mod, name) : -1;
+  return i >= 0 ? mod->vis_kinds[i] : SP_VIS_PRIVATE;
 }
 
 int comp_method_vis_in_chain(Compiler *c, int class_id, const char *name) {
@@ -6253,10 +6262,43 @@ static int mixin_answers_first(Compiler *c, int id, int cid, const char *name, i
   return tbl;
 }
 
+static int mixin_method_name(const char *name) {
+  return core_method_vis("Enumerable", name, 0, NULL) > 0 || core_method_vis("Comparable", name, 0, NULL) > 0;
+}
+/* See compiler.h: a call on another receiver, which stands in no method body, ahead of the include for sure. */
+int comp_mixin_call_missing(Compiler *c, int id, int cid, const char *name) {
+  return id >= 0 && nt_kind(c->nt, id) == NK_CallNode && nt_ref(c->nt, id, "receiver") >= 0 && comp_mixin_name_missing(c, id, cid, name);
+}
+/* See compiler.h. */
+int comp_mixin_name_missing(Compiler *c, int id, int cid, const char *name) {
+  /* (a module the program reopens is a class of its own here, whose tables hold the program's methods alone) */
+  return id >= 0 && cid >= 0 && mixin_method_name(name) && elab_module_named(c, "Enumerable") < 0 && elab_module_named(c, "Comparable") < 0 && (comp_enum_reaches(c, cid) || comp_comparable_reaches(c, cid)) &&
+         cplan_runs_at_once(c, id) && elab_instance_missing_at(c, cid, name, id);
+}
+/* See compiler.h: is call id one of `name` that the visibility of an instance of class cid refuses (`private :sort`, then
+   `bag.sort`), by a word no call runs ahead of (elab_closed_early) or that stands where the call runs? The call is left as
+   it was written, whose raise the call plan answers. */
+int comp_mixin_call_refused(Compiler *c, int id, int cid, const char *name) {
+  if (id < 0 || nt_kind(c->nt, id) != NK_CallNode || !sp_streq(call_node_own_name(c->nt, id), name)) return 0;
+  if (comp_mixin_call_missing(c, id, cid, name)) return 1;
+  if (!mixin_method_name(name)) return 0;
+  int at = -1;
+  mtab_enter(c);
+  int vis = comp_method_vis_declared(c, cid, name, &at);
+  mtab_leave(c);
+  if (vis == SP_VIS_PUBLIC || at < 0) return 0;
+  if (!elab_closed_early(c, at, name) &&
+      (elab_runs_later(c, id) || elab_method_vis_at(c, at, name, 0, elab_point_of(c, id)) != vis)) return 0;
+  CplanVisRefusal vr;
+  cplan_call_vis(c, id, 0, &vr);
+  return vr.kind == CVR_INSTANCE;
+}
 int comp_enum_answers_first(Compiler *c, int id, int cid, const char *name) {
+  if (comp_mixin_call_refused(c, id, cid, name)) return 0;
   return mixin_answers_first(c, id, cid, name, 0);
 }
 int comp_comparable_answers_first(Compiler *c, int id, int cid, const char *name) {
+  if (comp_mixin_call_refused(c, id, cid, name)) return 0;
   return mixin_answers_first(c, id, cid, name, 1);
 }
 /* Is class a a superclass of class k, k itself left out? */
@@ -8676,12 +8718,11 @@ const char *comp_super_bowner(Compiler *c, const Scope *s, const char *uname) {
 }
 
 /* The proc-form clone scope `s` runs, or -1. A def that was cloned holds its
-   clone (Scope.pf_clone). A yielding def that lost its name to a later one in
-   its class, a reopen or a copy an include makes (pf_by_name), runs the clone
-   of the def that won: the method table's "a name runs its last def", asked
-   here, at the reader's site, as the table's answer for s's own name. That is
-   master's answer; where a call reaches the earlier def it runs the last
-   def's body, owed to the per-site question (one clone per reached version).
+   clone (Scope.pf_clone), a version a call binds by the load record its own.
+   A yielding def that lost its name to a later one in its class and that no
+   call binds so, a reopen or a copy an include makes (pf_by_name), runs the
+   clone of the def that won: the method table's "a name runs its last def",
+   asked here, at the reader's site, as the table's answer for s's own name.
    A version entry of a class that inherits the name defines none of its own
    (its versions are an ancestor's): it runs the clone of the nearest
    ancestor's def, as that ancestor's own entry does. */

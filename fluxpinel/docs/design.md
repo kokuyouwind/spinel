@@ -551,6 +551,8 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   - `packages/<first>/<name>.rb` of spinel is the package. The first
     segment of the name selects the package. The file runs once, and its
     `<name>.share.rb` follows it when that file exists.
+    After loading the Psych package, Fluxpinel loads
+    `lib/fluxpinel/psych.rb` to read and write Ruby objects as YAML.
   - A feature of the runtime (`socket`, `ostruct`, `monitor`, `time`,
     `io/console`) and a core capability (`thread`, `fiber`, `rbconfig`,
     ...) load nothing. The require answers false. `io/console` turns on

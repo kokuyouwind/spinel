@@ -578,6 +578,7 @@ int proc_literal_calls_in_sight(Compiler *c, int lit);
 int proc_literal_uncalled(Compiler *c, int lit);
 int proc_lit_carrier(Compiler *c, int v, int lit);
 int widen_hash_arg_for_store(Compiler *c, int arg, TyKind hk, TyKind hv);
+int widen_boxed_arrays_of(Compiler *c, int v);
 int pivs_settle_hash_stores(Compiler *c);
 int pivs_hash_stores_widened(Compiler *c);
 int pivs_hold_box_store(Compiler *c);
@@ -752,6 +753,7 @@ void register_removes(Compiler *c);
 int is_c_ident(const char *s);
 int is_c_ident_u8(const char *s);
 void register_globals_consts(Compiler *c);
+void desugar_method_singleton_define(Compiler *c);
 int ffi_arg_int(const NodeTable *nt, int nid);
 TyKind ffi_spec_to_ty(const char *spec);
 void register_ffi_decls(Compiler *c);
@@ -941,6 +943,9 @@ int list_module_method(Compiler *c, int id);
    also with a flag the run decides), and no block; 0 for any other (its own methods' form, `(false)`, reads the
    tables) */
 int list_chain_shape(const NodeTable *nt, int id);
+/* Is id a list of a class's own instance methods (`k.instance_methods(false)` and its kin) on a value the run gives,
+   whose arm for each class the value may be reads that class's cells as the list on its constant does? */
+int list_own_class_value(const NodeTable *nt, int id);
 /* ...and `x.public_methods(false)`, an object's list of its class's own public methods, or its private_methods(false)
    or protected_methods(false) (the plan reads their cells as it reads a chain's) */
 int list_own_object_shape(const NodeTable *nt, int id);
@@ -1097,6 +1102,8 @@ typedef int (*BlockValueVisit)(Compiler *c, int v, int how, void *ctx);
 int block_site_values(Compiler *c, const BlockSig *s, const int *av, int ac, int at, int rix,
                       BlockValueVisit fn, void *ctx);
 int block_param_values(Compiler *c, int holder, int at, int rix, BlockValueVisit fn, void *ctx);
+int block_param_index_values(Compiler *c, Scope *sc, const char *nm, int rest, int rix,
+                             BlockValueVisit fn, void *ctx);
 int block_settle_types(Compiler *c, int blk, const BlockSig *s,
                        const TyKind *pos, const char *absent, const TyKind *kws);
 int infer_block_params(Compiler *c);
@@ -1134,6 +1141,14 @@ int builtin_counts_when_walked(const char *cls, const char *m);
    one), for a boxed value that may be either, or NULL: only where CRuby's
    argument counts prove argc right for the class, as a row's own range can
    be the legacy any-count one (analyze_infer.c) */
+#ifndef POLY_ROW_KINDS
+#define POLY_ROW_KINDS
+/* A builtin kind a boxed value answers its own rows for: the class CRuby counts its arguments by, and the run-time
+   test of the box (the temp, up to three times) */
+typedef struct { TyKind kind; const char *cls, *test; } PolyRowKind;
+extern const PolyRowKind poly_row_kinds[];   /* ended by a NULL cls */
+int poly_kind_answers(Compiler *c, const PolyRowKind *p, const char *name);
+#endif
 const struct BuiltinOp *poly_kind_row(Compiler *c, TyKind k, const char *name, int argc, int has_block);
 int desugar_lazy_method_call(Compiler *c);
 int desugar_value_callable_forwards(Compiler *c);
@@ -1188,6 +1203,7 @@ int desugar_cmethod_cvar_reflection(Compiler *c);
 int desugar_builtin_enum_calls(Compiler *c);
 int an_builtin_root_enum_each(Compiler *c, int ci, const char *name);
 int an_builtin_sub_own_each(Compiler *c, int ci, const char *name);   /* a Hash or Array subclass with a program #each, whose builtin defines name itself (analyze.c) */
+int bam_boxed_reopen_clone(Compiler *c, int def_node, const char *name);
 int desugar_builtin_scalar_defs(Compiler *c);
 int desugar_builtin_scalar_calls(Compiler *c);
 int desugar_random_draws_typed(Compiler *c);
@@ -1292,6 +1308,7 @@ int desugar_class_eval_value_hoist(Compiler *c);
 int desugar_iter_block_vis_words(Compiler *c);
 int desugar_kernel_reopen(Compiler *c);
 int desugar_top_public_object(Compiler *c);
+int desugar_object_new_block_ivars(Compiler *c);
 int is_builtin_module_mixin_name(const char *leaf);
 const char *builtin_explicit_mixin_name(const NodeTable *nt, int st, int *is_sclass);
 int toplevel_include_object_eligible(Compiler *c, int st);
@@ -1844,6 +1861,12 @@ int program_name_makers(Compiler *c, int **out);
 int name_mention_nodes(Compiler *c, const char *nm, int **out);
 int pum_name_is_callback(const char *nm);   /* a name builtin code may call unspelled */
 int lr_name_makes_code(const char *name);   /* a builtin name that hands back code to run later (analyze_elab.c) */
+int pum_name_is_implicit_callback(const char *nm);   /* the names builtin code calls back unspelled, builtin method names left out */
+/* The fixpoint's rounds infer the methods a run may reach alone (analyze.c; SPINEL_REACH_SKIP=0 infers them all) */
+int an_reach_skip_on(void);
+void an_reach_live_update(Compiler *c);
+void an_reach_park(Compiler *c);
+void an_reach_settle(Compiler *c);
 int sym_block_open(Compiler *c, int id);
 int sym_block_arms(Compiler *c, int id, const char *name, int by, int lo, int hi);
 int desugar_open_sym_block(Compiler *c);
@@ -2078,7 +2101,7 @@ void expand_struct_forwarding_super(Compiler *c);
 void refuse_super_init_value(Compiler *c);
 void mark_captured_init_values(Compiler *c);
 void refuse_initialize_call_value(Compiler *c);
-void refuse_readonly_global_write(Compiler *c);
+void refuse_load_path_alias(Compiler *c);
 void mark_overtaken_class_vars(Compiler *c);
 void refine_literal_target_raises(Compiler *c);
 int exc_raise_node(NodeTable *nt, int rc, const char *cls, const char *msg, const char *name,

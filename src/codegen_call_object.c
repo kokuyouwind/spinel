@@ -1267,12 +1267,13 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         /* a trailing `k: v` call-site hash binds keyword params, not positionals */
         int ie_kwhash = ie_call_kwhash(c, id);
         if (ie_kwhash >= 0) iac -= 1;
-        if (is_exec && !(bpk == NK_NumberedParametersNode) && (ie_tramp ? ie_tramp_effective_argc(c, id) : -1) < 0) {
+        if (is_exec && (ie_tramp ? ie_tramp_effective_argc(c, id) : -1) < 0) {
           /* instance_exec binds its arguments as a yield binds them
              (emit_block_binds): the proc distribution, a splat gathered, a
              lone Array auto-splatted, the keywords last. Its own copy bound
              requireds and optionals by index and never took a post, so
-             `instance_exec(1) { |*r, a| }` bound r = [1]. */
+             `instance_exec(1) { |*r, a| }` bound r = [1]; and numbered
+             parameters by index, `instance_exec(*args) { _1 }` the Array. */
           int sv_nargov = g_argov.n;
           Buf bb; memset(&bb, 0, sizeof bb);   /* see the non-object receiver's */
           emit_block_binds(c, blk, iav, iac + (ie_kwhash >= 0), &bb, g_indent, 0, NULL);
@@ -3260,10 +3261,14 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
           buf_printf(b, "); SP_GC_ROOT(_t%d); ", nht);
         }
         buf_printf(b, "%s(", mc_method(c, nm2));
-        if (!nval) buf_printf(b, "(sp_%s *)", c->classes[ml.def_class].c_name);
-        buf_puts(b, "(");
-        if (nht) buf_printf(b, "_t%d", nht); else emit_expr(c, nr2, b);
-        buf_puts(b, ")");
+        Buf nself = {0}, nbox = {0};
+        if (nht) buf_printf(&nself, "_t%d", nht); else emit_expr(c, nr2, &nself);
+        if (emit_arm_self_boxed(c, ty_object_class(repr_of(c, nr2).as_ty), ml.def_class, nself.p, 0, &nbox)) buf_puts(b, nbox.p);
+        else {
+          if (!nval) buf_printf(b, "(sp_%s *)", c->classes[ml.def_class].c_name);
+          buf_printf(b, "(%s)", nself.p);
+        }
+        free(nself.p); free(nbox.p);
         if (!plain) emit_args_filled(c, nmi2, na2, ", ", b);
         else if (nc2 == 1) {
           buf_puts(b, ", ");

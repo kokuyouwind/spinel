@@ -850,6 +850,9 @@ int nt_call_args_plain(const NodeTable *nt, int id);
    overwrite a field of the same key if present, else append it. */
 int  nt_new_node(NodeTable *nt, const char *type);                 /* new id, -1 on OOM */
 void nt_node_set_type(NodeTable *nt, int id, const char *type);    /* retype in place */
+/* Hide node id from its kind (a NilNode, its fields kept), its kind and flags kept in *kind and *flags; and back */
+void nt_node_park(NodeTable *nt, int id, unsigned char *kind, unsigned char *flags);
+void nt_node_unpark(NodeTable *nt, int id, unsigned char kind, unsigned char flags);
 void nt_node_reset(NodeTable *nt, int id, const char *type);
 void nt_node_reset_keep_loc(NodeTable *nt, int id, const char *type);
 void nt_node_set_str(NodeTable *nt, int id, const char *key, const char *val);

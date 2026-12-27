@@ -1142,6 +1142,7 @@ static void emit_arm_default(Compiler *c, TyKind res, const char *expr, const ch
 
 static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *b);
 static int untyped_boxed_call(Compiler *c, int node);
+static int untyped_then_call(Compiler *c, int node);
 static void emit_ternary_arm(Compiler *c, int nd, TyKind res, Buf *b) {
   emit_ternary_arm_o(c, nd, res, 0, b);
 }
@@ -1311,6 +1312,10 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
     else if (ab.p && untyped_boxed_call(c, un) && res != TY_POLY && !ty_is_untyped(res) && res != TY_VOID &&
              !ty_is_array(res) && !ty_is_hash(res))
       emit_unbox_text(c, res, ab.p, b);
+    /* ...and a `then` whose block leaves by a return on every path (`m && m.then { |x| return x[0] }`, a match with
+       a block): its answer is held boxed and never read */
+    else if (ab.p && untyped_then_call(c, un) && res != TY_POLY && !ty_is_untyped(res) && res != TY_VOID)
+      emit_arm_default(c, res, ab.p, dv, b);
     /* an arm answering an object of a class below the result's: the
        coercion spells the cast C needs */
     else if (ab.p && slot_takes_subclass(c, res, repr_of(c, un).as_ty))
@@ -1479,7 +1484,7 @@ static void warn_undefined_constant(Compiler *c, int id, const char *nm) {
 static void warn_undefined_constant_why(Compiler *c, int id, const char *nm, const char *why) {
   static char seen[64][128];
   static int nseen = 0;
-  if (!nm || !*nm) return;
+  if (!nm || !*nm || nt_int(c->nt, id, "au_guarded", 0)) return;
   for (int i = 0; i < nseen; i++) if (sp_streq(seen[i], nm)) return;
   if (nseen < 64) { snprintf(seen[nseen], sizeof seen[0], "%s", nm); nseen++; }
   int ln = (int)nt_int(c->nt, id, "node_line", 0);
@@ -3578,10 +3583,28 @@ static void const_raise_close(Buf *b) { buf_puts(b, "), ((sp_Class){-1}))"); }
 /* `checks` is the text of the parents' presence checks (it opens a comma
    expression and ends with ", "), or empty: they go into the message operand,
    so an unset parent's NameError still comes first. */
-static void emit_const_undefined_raise(Buf *b, const char *checks, const char *name) {
+/* NameError#receiver is the class the name was looked up in, the path's scope (`K::B3`), else Object: staged in the
+   message operand, which keeps the raise at the head of the text */
+static void emit_const_undefined_raise(Compiler *c, Buf *b, const char *checks, const char *name) {
+  const char *sep = name ? strrchr(name, ':') : NULL;
+  int k = -1;
+  if (sep && sep - name >= 2 && sep[-1] == ':') {
+    char scope[256];
+    size_t n = (size_t)(sep - 1 - name);
+    if (n < sizeof scope) {
+      memcpy(scope, name, n); scope[n] = 0;
+      /* (a builtin scope's class value carries the builtin's id, below zero; 0 is none) */
+      int bk = builtin_class_id(scope);
+      k = bk < 0 ? bk : comp_class_at_ruby_path(c, scope);
+      if (k >= 0 && c->classes[k].is_builtin_const) k = -1;
+    }
+  }
+  else k = builtin_class_id("Object");
   const_raise_open(b);
-  if (checks && checks[0]) buf_printf(b, "%s\"uninitialized constant %s\")", checks, name);
-  else buf_printf(b, "\"uninitialized constant %s\"", name);
+  if (checks && checks[0]) buf_puts(b, checks);
+  if (sep && k == -1) buf_printf(b, "\"uninitialized constant %s\"", name);
+  else buf_printf(b, "(sp_exc_stage_recv(sp_box_class((sp_Class){%d, NULL})), \"uninitialized constant %s\")", k, name);
+  if (checks && checks[0]) buf_puts(b, ")");
   const_raise_close(b);
 }
 
@@ -4028,7 +4051,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
             warn_undefined_constant(c, id, nm);
           char mname[512];
           const char *mn = const_missing_name(c, id, nm, mname, sizeof mname);
-          if (!emit_scg_receiver_raise(c, id, mn, b)) emit_const_undefined_raise(b, NULL, mn);
+          if (!emit_scg_receiver_raise(c, id, mn, b)) emit_const_undefined_raise(c, b, NULL, mn);
         }
       }
       emit_const_read_close(c, id, NULL, b);
@@ -4531,7 +4554,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
       /* (`self::X`'s reader of a name only the top level binds reads it by the class's own path, which misses:
          the message names the class the call runs on, desugar_self_const_get) */
       if (!(!(checks->p && checks->p[0]) && const_node_class_index(c, par_idc) >= 0 && emit_scg_receiver_raise(c, id, fullname, b)))
-        emit_const_undefined_raise(b, checks->p, fullname);
+        emit_const_undefined_raise(c, b, checks->p, fullname);
       checks->len = 0;
     }
     return 1;
@@ -4593,7 +4616,7 @@ void emit_const_lookup_failure(Compiler *c, int id, Buf *b) {
     warn_undefined_constant_why(c, id, full, "the class or module the path names it in holds no such constant");
   Buf pre = {0};
   emit_const_read_prefix(c, par, &pre);
-  emit_const_undefined_raise(b, pre.p, full);
+  emit_const_undefined_raise(c, b, pre.p, full);
   free(pre.p);
 }
 
@@ -4665,7 +4688,7 @@ static void emit_defined_seg_test(Compiler *c, int seg, Buf *b) {
   ConstReadEffect ce = an_const_read_effect(c, seg);
   buf_puts(b, "(");
   if (ce.presence) buf_printf(b, "cst_%s__set", ce.presence->name);
-  else if (ce.class_presence) buf_printf(b, "sp_class_present_%d", ce.class_presence - 1);
+  else if (ce.class_presence) emit_class_present(c, ce.class_presence - 1, b);
   else buf_puts(b, "0");
   buf_puts(b, ")");
 }
@@ -4783,7 +4806,7 @@ static int defined_value_path(Compiler *c, int v, Buf *b) {
     }
     else if (ci2 < 0 && (vc = const_path_value_class(c, k, nm)) >= 0 && an_class_presence_is_read(c, vc)) {
       /* (a class opened where the run decides: its presence flag) */
-      buf_printf(b, " case %d: if (sp_class_present_%d) _t%d_r = ", k, vc, tk);
+      buf_printf(b, " case %d: if (", k); emit_class_present(c, vc, b); buf_printf(b, ") _t%d_r = ", tk);
       emit_defined_label(b, "constant"); buf_puts(b, "; break;");
     }
     else if (ci2 >= 0 || vc >= 0) {
@@ -5087,7 +5110,7 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
       if (ci2 >= 0 && const_has_flag(&c->consts[ci2])) buf_printf(b, " && cst_%s__set", c->consts[ci2].name);
       else if (ci2 >= 0 && ty_is_builtin_ptr(c->consts[ci2].type) && !an_const_read_finds(c, v, c->consts[ci2].name))
         buf_printf(b, " && cst_%s", c->consts[ci2].name);
-      else if (ci2 < 0 && vc >= 0 && an_class_presence_is_read(c, vc)) buf_printf(b, " && sp_class_present_%d", vc);
+      else if (ci2 < 0 && vc >= 0 && an_class_presence_is_read(c, vc)) { buf_puts(b, " && "); emit_class_present(c, vc, b); }
       buf_printf(b, ") _dv%d = ", t);
       if (found) emit_defined_label(b, "constant"); else buf_puts(b, "NULL");
       buf_printf(b, "; _dv%d; })", t);
@@ -6381,6 +6404,15 @@ static int untyped_boxed_call(Compiler *c, int node) {
   if (node < 0 || nt_kind(c->nt, node) != NK_CallNode || repr_as_ty(c, node) != TY_UNKNOWN) return 0;
   int recv = nt_ref(c->nt, node, "receiver");
   return recv >= 0 && repr_of(c, recv).kind == RK_BOXED;
+}
+/* Is node a builtin `then` with a block whose value has no type: a block that never gives one? */
+static int untyped_then_call(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  node = nt_paren_single(nt, node);
+  if (node < 0 || nt_kind(nt, node) != NK_CallNode || repr_as_ty(c, node) != TY_UNKNOWN) return 0;
+  const char *nm = nt_str(nt, node, "name");
+  return is_tap_alias(nm) && !is_tap_name(nm) && nt_kind(nt, nt_ref(nt, node, "block")) == NK_BlockNode &&
+         (cplan_builtin_call(c, node) || !user_defines_or_reads(c, nm));
 }
 
 /* And/or, a rescue modifier and a begin block in value position (emit_expr_node's arms, in their order) */

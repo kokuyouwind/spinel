@@ -1210,11 +1210,13 @@ tools: $(TOOL_BINS) bin/spin
 # it, with the Ruby libraries of IRB, and links it beside the compiler. No
 # other target builds it. The build needs a ruby and libffi, and the
 # libraries come from rubygems.org the first time (fluxpinel/README.md,
-# Build from a checkout).
+# Build from a checkout). SPINEL is Fluxpinel's name for this checkout and
+# this Makefile's for bin/spinel; with a SPINEL in the environment, make
+# passed it on with this Makefile's value, so it is given here.
 .PHONY: fluxpinel
 fluxpinel: all
-	+$(MAKE) -C fluxpinel libs
-	+$(MAKE) -C fluxpinel all
+	+$(MAKE) -C fluxpinel libs SPINEL=$(CURDIR)
+	+$(MAKE) -C fluxpinel all SPINEL=$(CURDIR)
 	ln -sf ../fluxpinel/build/fluxpinel bin/fluxpinel
 
 # spin: the project tool (self-hosted; see docs/spin.md). Stages the RBS
@@ -1352,6 +1354,8 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	  $(SPINEL) "$$f" -o "$$tmp/ibin" >/dev/null 2>&1 || { echo "infer-test: FAIL ($$f: the emitted C does not compile)"; ok=0; continue; }; \
 	  "$$tmp/ibin" >/dev/null 2>&1 || { echo "infer-test: FAIL ($$f: the program does not run)"; ok=0; }; \
 	done; \
+	$(SPINEL) test/infer/nil_fact_detached_read.rb --emit-types -o "$$tmp/nfdr.json" >/dev/null 2>&1; \
+	grep -q '"line":10,"col":8,[^}]*"name":"n",[^}]*"nullable":false' "$$tmp/nfdr.json" || { echo "infer-test: FAIL (a read of a local in arguments a lowering left outside the tree made the local nil: the definite-assignment walk found no statement around it)"; ok=0; }; \
 	if [ -f "$(RBS_INC)/rbs/parser.h" ]; then \
 	$(SPINEL) test/getter_pending_receiver.rb -c --no-line-map -o "$$tmp/gpr.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (getter_pending_receiver: -c)"; ok=0; }; \
 	for cls in Response Entry; do \
@@ -1743,11 +1747,13 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	SPINEL_SPLIT_STRICT=1 $(SPINEL) --jobs=4 test/instance_method_capture_conditional.rb -o "$$tmp/splithm" >/dev/null 2>&1 && "$$tmp/splithm" >"$$tmp/splithm.out" 2>/dev/null && cmp -s "$$tmp/splithm.out" test/instance_method_capture_conditional.rb.expected || { echo "infer-test: FAIL (a split build does not find the method an UnboundMethod held in a variable is of)"; ok=0; }; \
 	$(SPINEL) --int-overflow=promote test/infer/rational_quotient_promote.rb -o "$$tmp/ratquo" >/dev/null 2>&1 && [ "$$("$$tmp/ratquo" 2>&1 | tr '\n' ' ')" = "(9223372036854775808/3) (3/9223372036854775808) (18446744073709551614/1) (18446744073709551616/3) (0/1) (0/1) (1/1) (18446744073709551614/1) 9223372036854775809 (3/2) " ] || { echo "infer-test: FAIL (rational_quotient_promote: under --int-overflow=promote Kernel#Rational's quotient past sp_int is not the big Rational)"; ok=0; }; \
 	$(SPINEL) --int-overflow=promote test/infer/rational_string_subclass_promote.rb -o "$$tmp/rssp" >/dev/null 2>&1 && [ "$$("$$tmp/rssp" 2>&1 | tr '\n' ' ')" = "(9223372036854775808/1) nil (1/3) " ] || { echo "infer-test: FAIL (Rational(x, exception: false) of a String subclass's text past an sp_int is not the big Rational under promote)"; ok=0; }; \
+	$(SPINEL) --int-overflow=promote test/infer/shift_by_float_frozen_promote.rb -o "$$tmp/sbff" >/dev/null 2>&1 && "$$tmp/sbff" >"$$tmp/sbff.out" 2>&1 && [ "$$(tr '\n' ' ' <"$$tmp/sbff.out")" = "object no v yet object no v yet own nil 2 4 " ] || { echo "infer-test: FAIL (shift_by_float_frozen_promote: an Integer shifted by a Float is no Float)"; ok=0; }; \
 	SP_TIMING=1 SPINEL_SPLIT_STRICT=1 $(SPINEL) --jobs=1 --split-parts=3 test/dispatch_override_param_list.rb -o "$$tmp/split1" >/dev/null 2>"$$tmp/split1.err" && grep -q "jobs=1 parts=3" "$$tmp/split1.err" && "$$tmp/split1" | cmp -s - test/dispatch_override_param_list.rb.expected || { echo "infer-test: FAIL (--split-parts with --jobs=1 does not cut the unit)"; exit 1; }; \
 	SPINEL_SPLIT_STRICT=1 $(SPINEL) --int-overflow=promote --jobs=3 test/infer/split_build_overflow_mode.rb -o "$$tmp/splitov" >/dev/null 2>&1 && [ "$$("$$tmp/splitov" 2>&1 | tr '\n' ' ')" = "18446744073709551623 36893488147419103232 " ] || { echo "infer-test: FAIL (a split build's parts are not compiled in --int-overflow=promote)"; ok=0; }; \
 	SPINEL_SPLIT_STRICT=1 $(SPINEL) --int-overflow=wrap --jobs=3 test/infer/split_build_overflow_mode.rb -o "$$tmp/splitov" >/dev/null 2>&1 && [ "$$("$$tmp/splitov" 2>&1 | tr '\n' ' ')" = "7 0 " ] || { echo "infer-test: FAIL (a split build's parts are not compiled in --int-overflow=wrap)"; ok=0; }; \
 	SPINEL_SPLIT_STRICT=1 $(SPINEL) --jobs=3 test/infer/split_build_sdk_decls.rb -o "$$tmp/splitsdk" >/dev/null 2>&1 && [ "$$("$$tmp/splitsdk" 2>&1)" = "42" ] || { echo "infer-test: FAIL (a split build refuses an empty declaration, or a struct whose ; follows a #pragma line, as the macOS 27 SDK headers hold)"; ok=0; }; \
 	SPINEL_SPLIT_STRICT=1 $(SPINEL) --jobs=3 test/infer/split_build_long_names.rb -o "$$tmp/splitln" >/dev/null 2>&1 && [ "$$("$$tmp/splitln" 2>&1)" = "42" ] || { echo "infer-test: FAIL (a split build declines a C name of 128 bytes or more: a function, prototype, variable or pointer to function, or a Ruby method's)"; ok=0; }; \
+	SPINEL_SPLIT_STRICT=1 $(SPINEL) --jobs=3 test/dedit_unresolved_call_typed_slot.rb -o "$$tmp/splitde" >/dev/null 2>&1 && "$$tmp/splitde" > "$$tmp/splitde.out" && cmp -s "$$tmp/splitde.out" test/dedit_unresolved_call_typed_slot.rb.expected || { echo "infer-test: FAIL (a split build of a program that edits visibility at run time: a part that looks a name up takes the size of sp_dedit_names, declared there without one)"; ok=0; }; \
 	SPINEL_INCREMENTAL_STRICT=1 SPINEL_CACHE_DIR="$$tmp/inc_ln" $(SPINEL) --incremental test/infer/split_build_long_names.rb -o "$$tmp/splitlni" >/dev/null 2>&1 && [ "$$("$$tmp/splitlni" 2>&1)" = "42" ] || { echo "infer-test: FAIL (an --incremental build declines a C name of 128 bytes or more)"; ok=0; }; \
 	SPINEL_SPLIT_STRICT=1 SPINEL_KEEP_SPLIT=1 $(SPINEL) --jobs=2 test/dispatch_override_param_list.rb -o "$$tmp/splitm" >/dev/null 2>"$$tmp/splitm.err"; d=$$(sed -n 's/^spinel: split kept at //p' "$$tmp/splitm.err"); \
 	{ [ -n "$$d" ] && cat "$$d"/sp_sys_h*.h | grep -q '^# [0-9][0-9]* ".*" 3' && grep -q '^# [0-9][0-9]* "test/dispatch_override_param_list.rb"$$' "$$d"/sp_part*.c; } || { echo "infer-test: FAIL (#8579 a split build's parts lost the line markers: system headers and the .rb are unmarked)"; ok=0; }; \

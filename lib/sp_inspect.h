@@ -191,6 +191,8 @@ static inline void sp_poly_recur_drop_kind(int kind) {
 /* two Structs or Datas that super in their class's own == compares: the
    frame of the call to that == is of the same pair, so this is another kind */
 #define SP_POLY_RECUR_SUPER_EQ    18
+/* and in its own eql?: an eql? asked inside an == of the pair is a walk of its own */
+#define SP_POLY_RECUR_SUPER_EQL   19
 static inline const void *sp_bhook_cls_key(int cls_id) {
   return (const void *)(uintptr_t)((unsigned)cls_id << 4);
 }

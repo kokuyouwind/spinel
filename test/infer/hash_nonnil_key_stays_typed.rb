@@ -37,3 +37,19 @@ c = Counts.new
 c.guarded(true); c.here(false); c.there(false); c.opt(nil); c.orw(false); c.andw(false)
 Sub.new.put(pick(false))
 p c.size
+# a String key, and one a yield hands on, the same way
+def name(f) = f ? "a" : nil
+class Names
+  def initialize; @s = {"k" => 1}; @i = {1 => 1}; end
+  def add(k)
+    return 0 unless k
+    @s[k] = 2
+  end
+  def dflt(f) = @s[name(f) || "d"] = 3
+  def each1(v) = yield(v)
+  def over(v) = each1(v) { |k| @i[k] = 4 if k }
+  def size = @s.size + @i.size
+end
+n = Names.new
+n.add(name(false)); n.add(name(true)); n.dflt(false); n.over(pick(false)); n.over(pick(true))
+p n.size

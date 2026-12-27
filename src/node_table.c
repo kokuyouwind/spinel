@@ -1595,6 +1595,17 @@ void nt_node_set_type(NodeTable *nt, int id, const char *type) {
   nt->version++; nt->edits++; nt_note_edited(nt, id);
   nki_retyped(nt, id, was);
 }
+/* See node_table.h. */
+void nt_node_park(NodeTable *nt, int id, unsigned char *kind, unsigned char *flags) {
+  if (id < 0 || id >= nt->count) return;
+  *kind = nt->nodes[id].kind; *flags = nt->nodes[id].pm_flags;
+  nt_node_set_type(nt, id, "NilNode");
+}
+void nt_node_unpark(NodeTable *nt, int id, unsigned char kind, unsigned char flags) {
+  if (id < 0 || id >= nt->count || !kind) return;
+  nt_node_set_type(nt, id, sp_kind_names[kind - 1]);
+  nt->nodes[id].pm_flags = flags;
+}
 static int nt_new_kind(NodeTable *nt, NodeKind kind) {
   SP_VEC_ENSURE(nt->nodes, nt->node_cap, nt->count + 1, 8);
   int id = nt->count++;
