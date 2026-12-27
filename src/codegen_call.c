@@ -23923,7 +23923,7 @@ static int emit_unresolved_class_value(Compiler *c, int id, int recv, const char
   if (g_cg.fn.cls_tag_skip == id) return 0;
   if (rr.kind == RK_BOXED || rr.as_ty == TY_UNKNOWN) {
     CMethodArms arms = cplan_boxed_cmethods(c, id, nm, argc, argv);
-    if (arms.n) {
+    if (arms.n || arms.left_out) {   /* (none left: a Class raises, any other value takes the builtin's answer) */
       emit_boxed_cmethods(c, id, recv, nm, argc, argv, &arms, b);
       free(arms.arm);
       return 1;
@@ -28376,7 +28376,9 @@ int emit_late_mixin_limit(Compiler *c, int id, Buf *b) {
   const char *why = cplan_late_mixin_why(c, id, why_buf, sizeof why_buf);
   if (!why) return 0;
   const char *dm = nt_int(c->nt, id, "define_method_name", 0) ? nt_str(c->nt, id, "dm_name") : NULL;
-  snprintf(what, sizeof what, dm ? "%s in a method only a computed send or a call on an unknown receiver may reach,"
+  if (nt_int(c->nt, id, "dsm_on_value", 0))
+    snprintf(what, sizeof what, "define_singleton_method in an eval block of a value");
+  else snprintf(what, sizeof what, dm ? "%s in a method only a computed send or a call on an unknown receiver may reach,"
                                  : "%s in a method only a send of a computed name calls,", dm ? dm : nt_str(c->nt, id, "name"));
   warn_unrouted_call(c, id, what);
   TyKind ret = repr_of(c, id).as_ty;

@@ -746,10 +746,32 @@ int desugar_json_state_to_json(Compiler *c) {
   return changed;
 }
 
-/* A bare `super` in a Data's or keyword_init Struct's `initialize(**kw)`
-   passes the keywords on, as CRuby's zsuper does: `super(**kw)`. The
-   member constructor reads keywords there, and the bare form handed it
-   nothing, so every member was nil. */
+/* Is block node b one where a bare `super` still passes the arguments of the method that holds it: the block of a
+   call that only a builtin method takes, `[1].each { super }`? Not the block of a call that may make it another
+   method's body or run it with another self (define_method, instance_eval, new, ...), and not one a method of the
+   program's may take (it may instance_exec the block): those keep the old rule. A lambda keeps it too, since it may
+   be handed on and run with another self. */
+static int zsuper_block_keeps_method(Compiler *c, const int *par, int b) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, b) != NK_BlockNode) return 0;
+  int call = par[b];
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") != b) return 0;
+  static const char *const other[] = { "define_method", "define_singleton_method", "instance_eval", "instance_exec",
+                                       "class_eval", "class_exec", "module_eval", "module_exec", "new",
+                                       /* (these may call any of the above with the block) */
+                                       "send", "__send__", "public_send", NULL };
+  const char *nm = nt_str(nt, call, "name");
+  if (!nm || elab_program_may_take(c, nm)) return 0;
+  for (int i = 0; other[i]; i++) if (sp_streq(nm, other[i])) return 0;
+  return 1;
+}
+
+/* A bare `super` in a Data's or Struct's `initialize(**kw)` passes the
+   keywords on, as CRuby's zsuper does: `super(**kw)`. The member
+   constructor reads keywords there (a `keyword_init: false` Struct takes
+   them as one Hash), and the bare form handed it nothing, so every member
+   was nil. The same holds for a bare `super` in the block of a builtin call in
+   the method body (zsuper_block_keeps_method). */
 int desugar_kw_init_zsuper(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int nsup = 0; nt_nodes_of_kind(nt, NK_ForwardingSuperNode, &nsup);
@@ -760,7 +782,7 @@ int desugar_kw_init_zsuper(Compiler *c) {
     Scope *s = &c->scopes[mi];
     if (!s->name || !sp_streq(s->name, "initialize") || s->def_node < 0 || s->class_id < 0 || s->is_cmethod) continue;
     ClassInfo *ci = &c->classes[s->class_id];
-    if (!ci->is_data && !(ci->is_struct && comp_class_kw_init(c, s->class_id))) continue;
+    if (!ci->is_data && !ci->is_struct) continue;
     /* (a Data's `(*rest, **kw)` too: Data.new hands every value over by keyword, so rest is empty) */
     if (s->kwrest_idx < 0 || !(s->nparams == 1 || (ci->is_data && s->nparams == 2 && s->rest_idx >= 0))) continue;
     const char *kwn = s->pnames[s->kwrest_idx];
@@ -772,7 +794,7 @@ int desugar_kw_init_zsuper(Compiler *c) {
       for (; q >= 0; q = par[q]) {
         if (q == s->def_node) { own = 1; break; }
         NodeKind qk = nt_kind(nt, q);
-        if (nt_is_scope_owner_kind(qk) || nt_is_block_kind(qk)) break;
+        if (nt_is_scope_owner_kind(qk) || (nt_is_block_kind(qk) && !zsuper_block_keeps_method(c, par, q))) break;
       }
       if (!own) continue;
       /* (another initialize of the program's takes the rest as well) */
@@ -10679,39 +10701,44 @@ int desugar_enumerable_chain(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     if (!nm || recv < 0) continue;
-    if (nt_ref(nt, id, "block") >= 0) continue;   /* chain{} is not a thing; leave it */
+    int is_chain = sp_streq(nm, "chain");
+    /* chain{} is not a thing; leave it. (A captured Enumerator#+ hands on the block its Method's call may have,
+       which + takes no notice of) */
+    int blk = nt_ref(nt, id, "block"), blk_unused = 0;
+    if (blk >= 0 && !is_chain && nt_kind(nt, blk) == NK_BlockArgumentNode) {
+      int bx = nt_ref(nt, blk, "expression");
+      blk_unused = bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode;
+    }
+    if (blk >= 0 && !blk_unused) continue;
     int argc; const int *argv = nt_call_args(nt, id, &argc);
 
-    int is_chain = sp_streq(nm, "chain");
-    /* Enumerator#+ only: `+` is overwhelmingly numeric/array/string, so require
-       BOTH operands to be enumerators before touching it. */
+    /* Enumerator#+ only: `+` is overwhelmingly numeric/array/string, so the receiver has to be an enumerator.
+       The operand is any value: the chain asks for its `each` when it is walked. */
     int is_plus = 0;
     if (!is_chain && sp_streq(nm, "+") && argc == 1 && argv) {
       NodeKind rk = nt_kind(nt, recv), ak = nt_kind(nt, argv[0]);
       if (rk == NK_StringNode || rk == NK_IntegerNode || rk == NK_FloatNode || rk == NK_SymbolNode ||
           rk == NK_ArrayNode || rk == NK_HashNode || rk == NK_TrueNode || rk == NK_FalseNode ||
           rk == NK_NilNode || rk == NK_InterpolatedStringNode || rk == NK_RegularExpressionNode ||
-          rk == NK_RangeNode || rk == NK_LambdaNode ||
-          ak == NK_StringNode || ak == NK_IntegerNode || ak == NK_FloatNode || ak == NK_SymbolNode ||
-          ak == NK_ArrayNode || ak == NK_HashNode || ak == NK_TrueNode || ak == NK_FalseNode ||
-          ak == NK_NilNode || ak == NK_InterpolatedStringNode || ak == NK_RegularExpressionNode ||
-          ak == NK_RangeNode || ak == NK_LambdaNode) continue;
+          rk == NK_RangeNode || rk == NK_LambdaNode || ak == NK_SplatNode) continue;
+      int typed = 0;   /* (a local typed so already, as a captured Method's wrapper has its receiver, no fact of whose is kept) */
       if (rk == NK_LocalVariableReadNode && nt_int(nt, recv, "depth", 0) == 0) {
         Scope *sc = comp_scope_of(c, recv);
         const char *ln = nt_str(nt, recv, "name");
         LocalVar *lv = (sc && ln) ? scope_local(sc, ln) : NULL;
         if (lv && lv->type != TY_ENUMERATOR && lv->type != TY_POLY && lv->type != TY_UNKNOWN) continue;
+        typed = lv && lv->type == TY_ENUMERATOR;
       }
-      if (ak == NK_LocalVariableReadNode && nt_int(nt, argv[0], "depth", 0) == 0) {
-        Scope *sc = comp_scope_of(c, argv[0]);
-        const char *ln = nt_str(nt, argv[0], "name");
-        LocalVar *lv = (sc && ln) ? scope_local(sc, ln) : NULL;
-        if (lv && lv->type != TY_ENUMERATOR && lv->type != TY_POLY && lv->type != TY_UNKNOWN) continue;
-      }
-      if (!cls_fact_may_hold_builtin(c, recv, CORE_ENUMERATOR) ||
-          !cls_fact_may_hold_builtin(c, argv[0], CORE_ENUMERATOR)) continue;
+      if (!typed && !cls_fact_may_hold_builtin(c, recv, CORE_ENUMERATOR)) continue;
       is_plus = infer_type(c, recv) == TY_ENUMERATOR &&
-                infer_type(c, argv[0]) == TY_ENUMERATOR;
+                /* (an empty literal has no type, nor has the parameter of a capture no call is seen of) */
+                (ak == NK_ArrayNode || infer_type(c, argv[0]) != TY_UNKNOWN || (typed && sp_streq(nt_str(nt, recv, "name"), "__bam_r"))) &&
+                cplan_builtin_reopen_def(c, id, "Enumerator", "+", NULL) < 0;
+      /* (an object with an `each` and no Enumerable has nothing the chain walks it by) */
+      if (is_plus && ty_is_object(infer_type(c, argv[0]))) {
+        int oc = ty_object_class(infer_type(c, argv[0]));
+        if (!comp_enum_reaches(c, oc) && call_answers(c, id, oc, "each", 0, NULL)) is_plus = 0;
+      }
     }
     if (!is_chain && !is_plus) continue;
     /* `arr.chain` with no argument is just the receiver's own elements (#2468),
@@ -10749,12 +10776,13 @@ int desugar_enumerable_chain(Compiler *c) {
         ok = 0;
         break;
       }
-      if (!chain_operand_ok(c, id, argv[k]) && !(recv_boxed && infer_type(c, argv[k]) == TY_POLY)) ok = 0;
+      if (is_chain && !chain_operand_ok(c, id, argv[k]) && !(recv_boxed && infer_type(c, argv[k]) == TY_POLY)) ok = 0;
     }
     if (!ok) continue;
     /* a splat among the operands: the sources are known at run time, so the chain is Enumerator::Chain.new's
-       (`__enum_chain_of([recv, *ops])`), which spreads a splat's elements as sources */
-    if (has_splat) {
+       (`__enum_chain_of([recv, *ops])`), which spreads a splat's elements as sources. An Enumerator's `+` is that
+       chain too: it reads its sources when it is walked, not when it is made */
+    if (has_splat || is_plus) {
       /* (splats of Array literals alone are spread into the arguments later, a lazy element included, which
          cannot be held among the operands here) */
       int spread = 1;
@@ -10763,7 +10791,7 @@ int desugar_enumerable_chain(Compiler *c) {
         int x = nt_ref(nt, argv[k], "expression");
         spread = x >= 0 && nt_kind(nt, x) == NK_ArrayNode;
       }
-      if (spread) continue;
+      if (spread && has_splat) continue;
       c->chain_own_size = an_user_defines_method(c, "size");
       int *els = sp_xmalloc(sizeof(int) * (size_t)(argc + 1));
       els[0] = recv;
@@ -10780,6 +10808,7 @@ int desugar_enumerable_chain(Compiler *c) {
       nt_node_set_ref(nt, id, "receiver", -1);
       nt_node_set_str(nt, id, "name", "__enum_chain_of");
       nt_node_set_int(nt, id, "chain_live", 1);
+      if (blk_unused) nt_node_set_ref(nt, id, "block", -1);
       nt_node_set_ref(nt, id, "arguments", nargs);
       changed = 1;
       continue;

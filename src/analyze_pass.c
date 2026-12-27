@@ -4923,6 +4923,48 @@ static int is_bare_super(Compiler *c, int e) {
   return n == 0;
 }
 
+/* What the getter `mname` called at `call` hands back on class k: the ivars, the class whose method or reader names them,
+   and whether a `super` led there. */
+typedef struct { const char *ivs[8]; int niv, defcls, supered; } GetterAns;
+/* The answers one walk over several classes has, by class: a class below two of them is met under each. */
+typedef struct { int *at, nat; GetterAns *v; int n, cap; } GetterMemo;
+static void getter_memo_free(GetterMemo *m) { free(m->at); free(m->v); }
+static GetterAns getter_class_ivars(Compiler *c, int call, int k, int cside, const char *mname) {
+  GetterAns g = { .defcls = -1 };
+  /* `def cache = super` hands back whatever the ancestor's getter does:
+     follow it up the chain to the method or reader that names the ivar */
+  for (int from = k, hop = 0; from >= 0 && hop < 8; hop++) {
+    int mi = -1;
+    g.defcls = -1;
+    if (cside) {
+      MethodLookup ml = { .def_class = -1 };
+      mi = call_target(c, call, from, mname, CT_CMETHOD, &ml);
+      g.defcls = ml.def_class;
+      if (mi < 0) break;
+      g.niv = getter_exit_ivars(c, mi, g.ivs, 8);
+    }
+    else {
+      MethodLookup ml = { .def_class = -1 };
+      mi = call_target(c, call, from, mname, 0, &ml);
+      if (mi >= 0) {
+        g.defcls = ml.def_class;
+        g.niv = getter_exit_ivars(c, mi, g.ivs, 8);
+      }
+      else if (ml.kind == ML_ATTR) {
+        g.ivs[0] = ivar_name_of(comp_resolve_alias(c, from, mname));
+        g.defcls = ml.def_class;
+        g.niv = 1;
+        break;
+      }
+    }
+    if (mi < 0 || g.niv > 0 || g.defcls < 0) break;
+    if (!is_bare_super(c, scope_body_last(c, mi))) break;
+    from = c->classes[g.defcls].parent;
+    g.defcls = -1;
+    g.supered = 1;
+  }
+  return g;
+}
 /* The (class, ivar) pairs an index write or push through the zero-argument
    call `call` (named `mname`) can reach: for `cid` and each descendant, the method the call
    dispatches to there (class side when `cside`), taken when it is an
@@ -4930,7 +4972,7 @@ static int is_bare_super(Compiler *c, int e) {
    defining class's, as a direct `@x` in that method reads it. Returns the
    count, or -1 when there are more than `max`. */
 static int getter_ivar_targets(Compiler *c, int call, int cid, int cside, const char *mname,
-                               int *tcls, const char **tiv, int max) {
+                               int *tcls, const char **tiv, int max, GetterMemo *memo) {
   int n = 0, nd = 0;
   if (cid < 0 || cid >= c->nclasses) return 0;
   /* (cid and its descendants, in class order as the walk of every class asking is_descendant took them: a container
@@ -4944,42 +4986,21 @@ static int getter_ivar_targets(Compiler *c, int call, int cid, int cside, const 
   for (int ki = 0; ki < nk; ki++) {
     int k = ks[ki];
     if (k != cid && !is_descendant(c, k, cid)) continue;
-    const char *ivs[8];
-    int niv = 0, defcls = -1, supered = 0;
-    const char *rbuf = NULL;
-    /* `def cache = super` hands back whatever the ancestor's getter does:
-       follow it up the chain to the method or reader that names the ivar */
-    for (int from = k, hop = 0; from >= 0 && hop < 8; hop++) {
-      int mi = -1;
-      defcls = -1;
-      if (cside) {
-        MethodLookup ml = { .def_class = -1 };
-        mi = call_target(c, call, from, mname, CT_CMETHOD, &ml);
-        defcls = ml.def_class;
-        if (mi < 0) break;
-        niv = getter_exit_ivars(c, mi, ivs, 8);
+    GetterAns g;
+    if (memo && k < memo->nat && memo->at[k]) g = memo->v[memo->at[k] - 1];
+    else {
+      g = getter_class_ivars(c, call, k, cside, mname);
+      /* (not before a class with one below it: classes that stand alone are met once each, and the table is as long as
+         the program has classes) */
+      if (memo && (memo->at || nd > 0)) {
+        if (!memo->at) memo->at = sp_xcalloc((size_t)(memo->nat = c->nclasses), sizeof *memo->at);
+        if (memo->n == memo->cap) memo->v = sp_xrealloc(memo->v, sizeof *memo->v * (size_t)(memo->cap = memo->cap ? memo->cap * 2 : 16));
+        memo->v[memo->n++] = g;
+        if (k < memo->nat) memo->at[k] = memo->n;
       }
-      else {
-        MethodLookup ml = { .def_class = -1 };
-        mi = call_target(c, call, from, mname, 0, &ml);
-        if (mi >= 0) {
-          defcls = ml.def_class;
-          niv = getter_exit_ivars(c, mi, ivs, 8);
-        }
-        else if (ml.kind == ML_ATTR) {
-          rbuf = ivar_name_of(comp_resolve_alias(c, from, mname));
-          defcls = ml.def_class;
-          ivs[0] = rbuf;
-          niv = 1;
-          break;
-        }
-      }
-      if (mi < 0 || niv > 0 || defcls < 0) break;
-      if (!is_bare_super(c, scope_body_last(c, mi))) break;
-      from = c->classes[defcls].parent;
-      defcls = -1;
-      supered = 1;
     }
+    const char *const *ivs = g.ivs;
+    int niv = g.niv, defcls = g.defcls, supered = g.supered;
     if (defcls < 0) continue;
     /* Every class keeps its own copy of an inherited ivar's type, and the
        ancestors' methods run on this object too: credit the copies from the
@@ -5068,7 +5089,7 @@ static int local_hash_alias_source(Compiler *c, int recv) {
   }
   if (gcid < 0 || gcid >= c->nclasses) return -1;
   int tcls[16]; const char *tiv[16];
-  return getter_ivar_targets(c, src, gcid, cside, mname, tcls, tiv, 16) > 0 ? src : -1;
+  return getter_ivar_targets(c, src, gcid, cside, mname, tcls, tiv, 16, NULL) > 0 ? src : -1;
 }
 
 /* Does class `cls` write `inm` with an array (literal or typed)? */
@@ -9829,9 +9850,10 @@ static void iwcu_getter_call_store(Compiler *c, const NodeTable *nt, IvarWriteIn
       if (ivx >= 0) { tcls[ntg] = gcid; tiv[ntg] = c->classes[gcid].ivars[ivx]; ntg++; }
     }
   }
+  GetterMemo memo = { 0 };
   for (int k = all_owners ? 0 : gcid; tl_getter < 0 && k < (all_owners ? c->nclasses : gcid + 1); k++) {
     if (all_owners && !class_owns_getter(c, k, mname)) continue;
-    int ng = getter_ivar_targets(c, recv, k, cside, mname, gcls, giv, cap);
+    int ng = getter_ivar_targets(c, recv, k, cside, mname, gcls, giv, cap, all_owners ? &memo : NULL);
     for (int j = 0; j < ng; j++) {
       int seen = 0;
       for (int t = 0; t < ntg && !seen; t++)
@@ -9839,6 +9861,7 @@ static void iwcu_getter_call_store(Compiler *c, const NodeTable *nt, IvarWriteIn
       if (!seen) { tcls[ntg] = gcls[j]; tiv[ntg] = giv[j]; ntg++; }
     }
   }
+  getter_memo_free(&memo);
   if (ntg <= 0) {
     free(tcls); free(tiv);
     iwcu_call_recv_widen(c, id, recv, st, changed);
@@ -16358,14 +16381,16 @@ static void container_getter_literals(Compiler *c, int n, const char *nm, int r,
   int *cands = sp_xmalloc(sizeof(int) * (size_t)(nc + 1)), ncand = 0;
   if (gcid >= 0 && gcid < c->nclasses) cands[ncand++] = gcid;
   for (int i = 0; i < nc; i++) if (pc[i].cls >= 0 && pc[i].cls < c->nclasses) cands[ncand++] = pc[i].cls;
+  GetterMemo memo = { 0 };
   for (int q = 0; q < ncand; q++) {
     int tcls[16]; const char *tiv[16];
-    int nv = getter_ivar_targets(c, n, cands[q], cside, nm, tcls, tiv, 16);
+    int nv = getter_ivar_targets(c, n, cands[q], cside, nm, tcls, tiv, 16, ncand > 1 ? &memo : NULL);
     for (int i = 0; i < nv; i++) {
       ClSlot x = { NS_IVAR, tiv[i], tcls[i] };
       container_kept(c, vo_key_slot(VOK_IVAR, tcls[i], tiv[i]), out, depth, cl_slot_step, &x);
     }
   }
+  getter_memo_free(&memo);
   free(cands);
 }
 static void container_literals_walk(Compiler *c, int n, ContainerLiterals *out, int depth) {
@@ -20605,12 +20630,12 @@ static int widen_boxed_local_sources(Compiler *c, Scope *sc, const char *nm, Loc
     if (lv->type != TY_POLY) return 0;
     ch |= fold_store_kind(&lv->boxed_push_elem, elem);
     ch |= fold_store_kind(&lv->boxed_known_elem, elem);
-    return ch;
+    /* (the marks widen the callers' arrays; the ones the method itself writes to it are followed below) */
   }
   /* every value it is written, each followed on its own; where one the
      store cannot fit can only be converted at the slot, and all of them
      are arrays, the local is pinned to the general Array */
-  int wl[32], nl = 0, all = 1;
+  int wl[32], nl = 0, all = !lv->is_param;
   for (int w = comp_lvw_first_valued(c, si, nm); w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
     NodeKind wk = nt_kind(nt, w);
     if (wk != NK_LocalVariableWriteNode && wk != NK_LocalVariableOrWriteNode) { all = 0; continue; }
@@ -21625,7 +21650,12 @@ static int widen_elem_literal_sources(Compiler *c, int r, TyKind elem, int depth
     int en = 0; const int *ev = nt_arr(nt, lit, "elements", &en);
     for (int e = 0; e < en; e++) {
       int el = nt_kind(nt, ev[e]) == NK_AssocNode ? nt_ref(nt, ev[e], "value") : ev[e];
-      if (el < 0 || nt_kind(nt, el) == NK_AssocSplatNode) continue;
+      if (el < 0) continue;
+      /* (a `**h` brings h's values, as a splat its operand's elements) */
+      if (nt_kind(nt, el) == NK_AssocSplatNode) {
+        if (nt_ref(nt, el, "value") >= 0) ch |= widen_boxed_elem_sources(c, nt_ref(nt, el, "value"), elem, depth + 1);
+        continue;
+      }
       if (nt_kind(nt, el) == NK_SplatNode) {
         ch |= widen_boxed_elem_sources(c, nt_ref(nt, el, "expression"), elem, depth + 1);
         continue;
@@ -23112,17 +23142,22 @@ static int widen_kwrest_arg_arrays(Compiler *c, Scope *m, int kwh) {
   const int *el = nt_arr(nt, kwh, "elements", &en);
   for (int e = 0; e < en; e++) {
     int key = nt_ref(nt, el[e], "key"), val = nt_ref(nt, el[e], "value");
-    if (val < 0) continue;
     if (nt_kind(nt, el[e]) == NK_AssocSplatNode) {
-      if (need != TY_UNKNOWN) ch |= widen_boxed_elem_sources(c, val, need, 0);
+      /* an anonymous `**` hands on what the caller's own callers gave it: the store is recorded there for them */
+      Scope *es = val < 0 ? comp_scope_of(c, el[e]) : NULL;
+      LocalVar *ek = es && es->kwrest_idx >= 0 && es->pnames[es->kwrest_idx] ? scope_local(es, es->pnames[es->kwrest_idx]) : NULL;
+      if (val < 0 && (!ek || ek->rbs_seeded)) continue;
+      if (need != TY_UNKNOWN) ch |= ek ? fold_store_kind(&ek->rest_elem_store, need) : widen_boxed_elem_sources(c, val, need, 0);
       for (int i = 0; i < m->nparams; i++) {
         LocalVar *p = i != m->kwrest_idx && i != m->rest_idx && m->pnames[i] && callee_has_kwarg(c, m, m->pnames[i])
                       ? scope_local(m, m->pnames[i]) : NULL;
         if (p && !p->rbs_seeded && p->type == TY_POLY && p->boxed_known_elem != TY_UNKNOWN)
-          ch |= widen_boxed_elem_sources(c, val, p->boxed_known_elem, 0);
+          ch |= ek ? fold_store_kind(&ek->rest_elem_store, p->boxed_known_elem)
+                   : widen_boxed_elem_sources(c, val, p->boxed_known_elem, 0);
       }
       continue;
     }
+    if (val < 0) continue;
     const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
     if (need != TY_UNKNOWN && !(kn && callee_has_kwarg(c, m, kn))) ch |= widen_boxed_array_sources(c, val, need, 0);
   }
@@ -28010,6 +28045,20 @@ static int box_nil_method_params(Compiler *c) {
   return changed;
 }
 
+/* A store through a boxed parameter of an element its Array may not hold widens the callers' Arrays where they are
+   bound. The Arrays the method itself writes to the parameter (`def f(r = nil); r = [1]; r << "s"`), and its
+   default's, take the store as well. */
+static int widen_param_own_arrays(Compiler *c, int m) {
+  Scope *sc = &c->scopes[m];
+  int ch = 0;
+  for (int i = 0; i < sc->nparams; i++) {
+    LocalVar *p = sc->pnames[i] ? scope_local(sc, sc->pnames[i]) : NULL;
+    if (!p || p->type != TY_POLY || p->rbs_seeded || p->boxed_known_elem == TY_UNKNOWN) continue;
+    if (sc->pdefault && sc->pdefault[i] >= 0) ch |= widen_boxed_array_sources(c, sc->pdefault[i], p->boxed_known_elem, 0);
+    ch |= widen_boxed_local_sources(c, sc, sc->pnames[i], p, p->boxed_known_elem, 0);
+  }
+  return ch;
+}
 static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before) {
   const NodeTable *nt = c->nt;
   int changed = 0, any = 0;
@@ -28253,6 +28302,10 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
   free(targets.seen);
   free(caps); free(ctmi);
   free(unbound);
+  for (int m = 0; m < c->nscopes; m++) {
+    wbas_share_step(&changed, &any);
+    changed |= widen_param_own_arrays(c, m);
+  }
   wbas_share_end();
   return changed | any;
 }
@@ -41228,6 +41281,9 @@ void analyze_pass_caches_free(const Compiler *c) {
   wrn_edits = 0; wrn_sgen = wrn_sedit = wrn_rewrites = 0;
 
   lv_writes_free(&g_lv_writes);
+
+  free(upc.id); free(upc.gen); free(upc.runs);
+  memset(&upc, 0, sizeof upc);
 
   free(g_alias_idx.writes); free(g_alias_idx.mw);
   free(g_alias_idx.sc_w_off); free(g_alias_idx.sc_w_idx);
