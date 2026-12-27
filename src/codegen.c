@@ -23920,7 +23920,9 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
   int served = mi >= 0;
   if (served) defcls = c->scopes[mi].class_id;
   if (g_plan_check && served) cplan_served("super");
-  cplan_check_missing(c, id, mi, p, uname, 0, "super");
+  /* (a Comparable arm stands ahead of the chain's method: super_mixin_first) */
+  if (barm != BSUP_COMP_CLAMP && barm != BSUP_COMP_BETWEEN && barm != BSUP_COMP_OP)
+    cplan_check_missing(c, id, mi, p, uname, 0, "super");
   if (g_plan_check && mi >= 0) ucall_observe(c, id, mi, defcls, 0);
   if (mi < 0 && (barm == BSUP_NATIVE_CTOR || barm == BSUP_NATIVE)) {
     emit_super_native(c, id, s, uname, barm, b);
