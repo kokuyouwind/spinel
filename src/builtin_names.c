@@ -851,6 +851,7 @@ int definition_form_hooks(const char *form, int sg, const char **out) {
 const char METHOD_MISSING_NAME[] = "method_missing";
 int is_method_missing_method(const char *n) { return n && sp_streq(n, METHOD_MISSING_NAME); }
 const char RESPOND_TO_MISSING_NAME[] = "respond_to_missing?";
+const char MISSING_TO_STR_NAME[] = "__missing to_str";
 int is_respond_to_missing_method(const char *n) { return n && sp_streq(n, RESPOND_TO_MISSING_NAME); }
 int is_method_missing_name(const char *n) {
   return n && (sp_streq(n, METHOD_MISSING_NAME) || sp_streq(n, RESPOND_TO_MISSING_NAME));
@@ -3254,6 +3255,26 @@ int builtin_kernel_fn_span(const char *name, int with_block, int *lo, int *hi) {
   *hi = with_block ? r->blk_max : r->max;
   return *lo >= 0;
 }
+/* The Kernel functions CRuby declares with a rest (`exit(*args)`, arity
+   -1) that take few arguments all the same, which the class methods'
+   table does not hold: a splat call of one dispatches on its length as a
+   row's does, where the C call took the Array for the status. */
+int kernel_fn_few_counts(const char *name, int *lo, int *hi) {
+  static const struct { const char *name; int lo, hi; } tab[] = {
+    { "exit", 0, 1 }, { "exit!", 0, 1 }, { "abort", 0, 1 }, { "sleep", 0, 1 }, { "putc", 1, 1 }, { NULL, 0, 0 }
+  };
+  for (int i = 0; tab[i].name; i++)
+    if (sp_streq(name, tab[i].name)) { *lo = tab[i].lo; *hi = tab[i].hi; return 1; }
+  return 0;
+}
+/* Does one of them refuse argc arguments: then exp is the count CRuby's ArgumentError says it expects */
+int kernel_fn_few_refuses(const char *name, int argc, char *exp, size_t n) {
+  int lo, hi;
+  if (!kernel_fn_few_counts(name, &lo, &hi) || (argc >= lo && argc <= hi)) return 0;
+  if (lo == hi) snprintf(exp, n, "%d", lo);
+  else snprintf(exp, n, "%d..%d", lo, hi);
+  return 1;
+}
 int builtin_cmethod_known(const char *cls, const char *name) {
   if (!cls || !name) return 0;
   /* Kernel module functions also occur in the instance method table. */
@@ -3974,7 +3995,9 @@ int synth_stands_for(const char *name, int i, const char **proto) {
   /* a conversion method_missing answers (desugar_conv_method_missing): as live as the conversion */
   static const char *const mmc_to_int[] = { "to_int" }, *const mmc_to_i[] = { "to_i" }, *const mmc_to_f[] = { "to_f" },
                            *const mmc_to_str[] = { "to_str" }, *const mmc_to_hash[] = { "to_hash" },
-                           *const mmc_to_r[] = { "to_r" }, *const mmc_to_c[] = { "to_c" };
+                           *const mmc_to_r[] = { "to_r" }, *const mmc_to_c[] = { "to_c" },
+                           *const mmc_to_sym[] = { "to_sym" };
+  static const char *const missing_to_str[] = { "to_ary" };
   static const char *const to_enum_each[] = {
     "first", "take", "include?", "member?", "lazy",
     "each_slice", "each_cons", "each_with_index", "find_index",
@@ -3983,6 +4006,7 @@ int synth_stands_for(const char *name, int i, const char **proto) {
     { "__noarg to_s",    noarg_to_s,    (int)(sizeof noarg_to_s / sizeof noarg_to_s[0]) },
     { "__noarg inspect", noarg_inspect, (int)(sizeof noarg_inspect / sizeof noarg_inspect[0]) },
     { "__enum_to_a",     enum_to_a,     (int)(sizeof enum_to_a / sizeof enum_to_a[0]) },
+    { "__missing to_str", missing_to_str, 1 },
     { "__to_enum#each",  to_enum_each,  (int)(sizeof to_enum_each / sizeof to_enum_each[0]) },
     { "__mmc to_int",    mmc_to_int,    1 },
     { "__mmc to_i",      mmc_to_i,      1 },
@@ -3992,6 +4016,7 @@ int synth_stands_for(const char *name, int i, const char **proto) {
     { "__mmc to_r",      mmc_to_r,      1 },
     { "__mmc to_r?",     mmc_to_r,      1 },
     { "__mmc to_c",      mmc_to_c,      1 },
+    { "__mmc to_sym",    mmc_to_sym,    1 },
     { "__to_win_enum#each",  to_enum_each,  (int)(sizeof to_enum_each / sizeof to_enum_each[0]) },
   };
   if (!name || i < 0) return 0;
@@ -4068,6 +4093,7 @@ static const struct { const char *name; int min; const char *expected; } kernel_
   {"Integer", 1, "1..2"}, {"Float", 1, "1"}, {"String", 1, "1"}, {"Array", 1, "1"}, {"Hash", 1, "1"},
   {"Rational", 1, "1..2"}, {"Complex", 1, "1..2"}, {"throw", 1, "1..2"}, {"open", 1, "1..3"},
   {"trap", 1, "1..2"}, {"test", 2, "2..3"}, {"eval", 1, "1..4"},
+  {"exit", 0, "0..1"}, {"exit!", 0, "0..1"}, {"abort", 0, "0..1"}, {"fork", 0, "0"},
 };
 const char *kernel_fn_too_few(const char *m, int argc) {
   for (size_t i = 0; m && i < sizeof kernel_fn_counts / sizeof kernel_fn_counts[0]; i++)

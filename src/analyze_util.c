@@ -2624,6 +2624,9 @@ int an_interpose_recv_call(Compiler *c, int id, const char *name, int args) {
   nt_node_set_ref(nt, wrap, "block", -1);
   if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, wrap, 1);
   nt_node_set_ref(nt, id, "receiver", wrap);
+  /* (reverse_each starts from the end: a String Range with none raises its
+     error, not to_a's) */
+  if (sp_streq(name, "to_a") && sp_streq(nt_str(nt, id, "name"), "reverse_each")) nt_node_set_int(nt, wrap, "reverse_hop", 1);
   comp_grow_node_arrays(c);
   c->nscope[wrap] = c->nscope[id];
   return wrap;
@@ -8218,6 +8221,11 @@ int comp_name_is_private_helper(Compiler *c, const char *m) {
    helper on one class (ThreadGroup's `__remove`) and a program's method on
    another, so the answer is the resolved method's, not the name's. */
 int comp_method_is_private_helper(Compiler *c, int cid, const char *m) {
+  /* (or the to_ary desugar_missing_to_ary makes, which the conversions reach as any other) */
+  if (m && cid >= 0 && sp_streq(m, "to_ary")) {
+    int ami = call_target(c, -1, cid, m, 0, NULL), d = ami >= 0 ? c->scopes[ami].def_node : -1;
+    return d >= 0 && nt_int(c->nt, d, "missing_to_ary", 0);
+  }
   if (!m || m[0] != '_' || m[1] != '_') return 0;
   /* the member an instance reaches: a reader the program declares nearer
      than the helper is its own (call_target) */
@@ -8269,6 +8277,8 @@ static int name_is_compiler_scope(Compiler *c, const char *m) {
       if (c->classes[k].alias_new[a] && sp_streq(c->classes[k].alias_new[a], m)) return 0;
   return found;
 }
+/* The name a method shows: a copy of a top-level def (tpo_copies) has the def's */
+const char *tpo_shown_name(const char *m) { return m && strncmp(m, "__main ", 7) == 0 ? m + 7 : m; }
 int name_is_synth_method(Compiler *c, const char *m) {
   if (!m) return 0;
   if (name_is_compiler_scope(c, m)) return 1;
@@ -8280,6 +8290,8 @@ int name_is_synth_method(Compiler *c, const char *m) {
       if (dm_names_scope(c, si, m)) return 0;
   if (comp_name_is_private_helper(c, m)) return 1;
   if (sp_streq(m, "__enum_to_a")) return 1;
+  /* (spaced as the names below are) */
+  if (sp_streq(m, MISSING_TO_STR_NAME)) return 1;
   /* a class's copy of its initialize as a method, for its own calls of it
      (desugar_explicit_initialize_calls) */
   if (sp_streq(m, "__spinel_reinit")) return 1;
@@ -8288,6 +8300,8 @@ int name_is_synth_method(Compiler *c, const char *m) {
      (desugar_noarg_display_wrappers); the space is no `def`'s, so a method
      the program names `__noarg_inspect` is its own */
   if (strncmp(m, "__noarg ", 8) == 0) return 1;
+  /* `__main x`: the copy of top-level def x that main's own calls run (tpo_copies), spaced as __noarg is */
+  if (strncmp(m, "__main ", 7) == 0) return 1;
   /* `__bind x`: the method a bind_call of an attr accessor's
      instance_method calls (desugar_bind_attr_helpers), spaced as __noarg is */
   if (strncmp(m, "__bind ", 7) == 0) return 1;
@@ -8603,7 +8617,7 @@ int method_bound_copy(Compiler *c, int node, int mi) {
 }
 static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
   const NodeTable *nt = c->nt;
-  int k = -1, side = 0;
+  int k = -1, side = 0, copy = -1;
   if (cls) *cls = -1;
   if (sg) *sg = 0;
   /* <method>.super_method: the same-named method one step up the defining
@@ -8666,10 +8680,21 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
       int im = call_target(c, node, -1, sym, CT_INCLUDED, NULL);
       if (im >= 0) {
         k = c->scopes[im].origin_module_ci > 0 ? c->scopes[im].origin_module_ci - 1 : c->scopes[im].class_id, side = 0;
+        copy = im;
         if (k >= 0) goto found;
       }
       /* (Object's own entry the program's `class Object` reopening makes: bound on Object) */
       if (mst == EMC_OWN) { k = comp_core_class(c, CORE_OBJECT), side = 0; if (k >= 0) goto found; }
+    }
+    /* (a guarded include's copy in Object, behind the capture's test of the include, bam_main_guarded_capture: the
+       copy, the module's method) */
+    if (mi < 0 && (nt_int(nt, node, "bam_guard_done", 0) || nt_int(nt, node, "main_capture_absent", 0))) {
+      int oc = comp_core_class(c, CORE_OBJECT), gm = cplan_guarded_include_module(c, oc, sym);
+      int cp = gm >= 0 ? call_target(c, node, oc, sym, CT_OWN, NULL) : -1;
+      if (cp >= 0) {
+        if (cls) *cls = c->scopes[cp].origin_module_ci > 0 ? c->scopes[cp].origin_module_ci - 1 : gm;
+        return cp;
+      }
     }
     if (mi < 0) return cplan_capture_missing(c, node);
     k = c->scopes[mi].class_id, side = k >= 0 && c->scopes[mi].is_cmethod;
@@ -8744,6 +8769,9 @@ found:
   if (cls) *cls = k;
   if (sg) *sg = side;
   int mi = call_target(c, node, k, sym, CT_CAPTURE | (side ? CT_CMETHOD : 0), NULL);
+  /* (the module's method where the module has no function of it, its copies in the modules that include it alone
+     made, `module B; include A; end; include B`: Object's copy, which main's call runs) */
+  if (mi >= 0 && copy >= 0 && comp_scope_copied_away(c, mi)) mi = copy;
   /* (a class's own method_missing entry, on its class side too: missing_cmethod_obj) */
   if (mi < 0) mi = cplan_capture_missing(c, node);
   /* (an object's capture of a top-level def, Object's private method at the chain's end, one that reads no self) */
@@ -10170,12 +10198,14 @@ static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void 
 }
 
 /* See analyze.h */
-int an_missing_name_param(Compiler *c, int arg) {
+static int missing_name_param_of(Compiler *c, int arg, int pf) {
   const NodeTable *nt = c->nt;
   if (arg < 0 || arg >= nt->count || nt_kind(nt, arg) != NK_LocalVariableReadNode) return 0;
   const char *vn = nt_str(nt, arg, "name");
   Scope *sc = vn ? comp_scope_of(c, arg) : NULL;
-  if (!sc || !sc->name || !sp_streq(sc->name, "method_missing") || sc->def_node < 0 || sc->is_cmethod) return 0;
+  if (!sc || !sc->name || sc->def_node < 0 || sc->is_cmethod ||
+      !(sp_streq(sc->name, "method_missing") || (pf && !strncmp(sc->name, "method_missing#", 15))))
+    return 0;
   int pn = nt_ref(nt, sc->def_node, "parameters"), nreq = 0;
   const int *req = pn >= 0 ? nt_arr(nt, pn, "requireds", &nreq) : NULL;
   if (nreq < 1 || !req) return 0;
@@ -10193,6 +10223,9 @@ int an_missing_name_param(Compiler *c, int arg) {
   }
   return 1;
 }
+
+int an_missing_name_param(Compiler *c, int arg) { return missing_name_param_of(c, arg, 0); }
+int an_missing_name_param_any(Compiler *c, int arg) { return missing_name_param_of(c, arg, 1); }
 
 int an_send_name_is_computed(Compiler *c, int arg) {
   const NodeTable *nt = c->nt;

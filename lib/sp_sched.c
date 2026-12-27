@@ -1139,6 +1139,17 @@ void sp_safepoint(void) {
 #endif
 }
 
+/* The part of a safe point an allocation has too: park for a collection another thread asked, and nothing else. No
+   thread of the program runs meanwhile. The caller's values are rooted, as at an allocation. */
+void sp_gc_join_collection(void) {
+#ifdef SP_THREADS
+  if (!SP_ATOMIC_LOAD(&g_stw_active, __ATOMIC_ACQUIRE)) return;
+  SCHED_LOCK();
+  if (g_stw_active) sp_stw_park_locked();
+  SCHED_UNLOCK();
+#endif
+}
+
 /* Stop the world and collect (design 6.2). Called by sp_gc_alloc once over the
    threshold, with the heap lock released. Either become the collector -- set the
    barrier, wait for every other worker to park, then mark+sweep with exclusive
@@ -1165,6 +1176,9 @@ void sp_gc_collect_request(void) {
   /* GC.start is a call of the program's, a safe point: what it freed is
      finalized before it returns, after the barrier has lifted */
   sp_fin_run_pending();
+#ifdef SP_BIG_MAP_MIN
+  sp_big_release_all();   /* and the large blocks it freed leave the footprint now */
+#endif
 }
 
 static void sp_stw_collect_impl(int force) {
@@ -2952,6 +2966,9 @@ static void sp_sched_conc_wait(void) {
   /* the owners released their own chunks beside the program (sp_stw_park_locked's
      exit); what is left for the barrier is the slots no active worker owns */
   if (g_cs_full) sp_slab_release_from(sp_active_workers);
+#ifdef SP_BIG_MAP_MIN
+  if (g_cs_full) sp_big_release();   /* and the freed mappings past recent demand, as a collection's own end does */
+#endif
   if (sp_gc_ph_on) sp_gc_ph_apply_release += sp_monotonic_now() - at0;
   g_cs_pending = 0;
 }

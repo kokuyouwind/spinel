@@ -190,7 +190,9 @@ int emit_native_share_keeps(Compiler *c, int id, int recv, const NativeMethod *m
   buf_printf(&hb, "%s(", m->share_csym);
   emit_expr(c, recv, &hb);
   buf_puts(&hb, ", ");
-  emit_strbuf_handle_of(c, argv[0], &hb);
+  /* (a boxed argument: the handle its box holds, a TypeError for a value that is no String) */
+  if (ar.kind == RK_BOXED) emit_str_form_handle(c, argv[0], &hb);
+  else emit_strbuf_handle_of(c, argv[0], &hb);
   buf_puts(&hb, ")");
   if (shr) emit_native_assign_read(c, id, hb.p, b);
   else buf_printf(b, "sp_strbuf_read(%s)", hb.p);
@@ -650,7 +652,7 @@ static int emit_no_param_arity(Compiler *c, const int *argv, int argc, int alway
    for the count its initialize, as the plan binds it (cplan_hook_target),
    does not take: written into pre after the arguments run; 0 where none
    is raised. */
-static int emit_new_arity_check(Compiler *c, int id, int ci, int argc, const int *argv, Buf *pre) {
+int emit_new_arity_check(Compiler *c, int id, int ci, int argc, const int *argv, Buf *pre) {
   const NodeTable *nt = c->nt;
   MethodLookup iml = { .def_class = -1 };
   int initm = cplan_hook_target(c, id, ci, "initialize", &iml);
@@ -1244,10 +1246,10 @@ void emit_stat_handle_only(int th, const char *name, Buf *b) {
 }
 
 /* The descriptor controls a boxed IO answers, at CRuby's arities: pos=, lineno= and
-   flock one argument, sysseek and fcntl one or two, advise one to three. */
+   flock one argument, sysseek, fcntl and ioctl one or two, advise one to three. */
 int boxed_desc_control_arity(const char *name, int argc) {
   if (sp_streq(name, "pos=") || sp_streq(name, "lineno=") || sp_streq(name, "flock")) return argc == 1;
-  if (sp_streq(name, "sysseek") || sp_streq(name, "fcntl")) return argc >= 1 && argc <= 2;
+  if (sp_streq(name, "sysseek") || sp_streq(name, "fcntl") || sp_streq(name, "ioctl")) return argc >= 1 && argc <= 2;
   if (sp_streq(name, "advise")) return argc >= 1 && argc <= 3;
   return 0;
 }

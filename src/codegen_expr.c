@@ -1142,6 +1142,7 @@ static void emit_arm_default(Compiler *c, TyKind res, const char *expr, const ch
 
 static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *b);
 static int untyped_boxed_call(Compiler *c, int node);
+static int untyped_then_call(Compiler *c, int node);
 static void emit_ternary_arm(Compiler *c, int nd, TyKind res, Buf *b) {
   emit_ternary_arm_o(c, nd, res, 0, b);
 }
@@ -1311,6 +1312,10 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
     else if (ab.p && untyped_boxed_call(c, un) && res != TY_POLY && !ty_is_untyped(res) && res != TY_VOID &&
              !ty_is_array(res) && !ty_is_hash(res))
       emit_unbox_text(c, res, ab.p, b);
+    /* ...and a `then` whose block leaves by a return on every path (`m && m.then { |x| return x[0] }`, a match with
+       a block): its answer is held boxed and never read */
+    else if (ab.p && untyped_then_call(c, un) && res != TY_POLY && !ty_is_untyped(res) && res != TY_VOID)
+      emit_arm_default(c, res, ab.p, dv, b);
     /* an arm answering an object of a class below the result's: the
        coercion spells the cast C needs */
     else if (ab.p && slot_takes_subclass(c, res, repr_of(c, un).as_ty))
@@ -2196,6 +2201,14 @@ static void emit_def_expr(Compiler *c, int id, Buf *b) {
 
 /* How many expressions enclose the one being emitted: a call nested in an
    argument sits deeper than the call that takes the argument. */
+
+/* Does self at bare call `call`, the operand of a defined?, have the method `cn` of a reopened Object, private too? */
+static int defined_object_method(Compiler *c, int call, const char *cn) {
+  Scope *s = comp_scope_of(c, call);
+  int obj = comp_core_class(c, CORE_OBJECT);
+  if (obj < 0 || call_target(c, call, obj, cn, CT_OWN, NULL) < 0) return 0;
+  return cplan_obj_responds(c, s && !s->is_cmethod && s->class_id >= 0 ? s->class_id : obj, cn, call) != 0;
+}
 
 /* Does self at `defined?` node `id` answer bare call `cn` with a builtin
    method: one of BasicObject's public ones, which every object has, one of
@@ -5093,8 +5106,7 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
       buf_printf(b, "({ const char *_dv%d = NULL; ", t);
       if (boxed) buf_printf(b, "sp_RbVal _dr%d; ", t);
       buf_printf(b, "int _dk%d = 0; ", t);
-      buf_printf(b, "sp_exc_check_depth(); sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp; "
-                    "sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++; "
+      buf_printf(b, "sp_exc_enter(); "
                     "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) { ");
       if (boxed) { buf_printf(b, "_dr%d = ", t); emit_boxed(c, root, b); buf_printf(b, "; _dk%d = _dr%d.tag == SP_TAG_CLASS; ", t, t); }
       else { buf_puts(b, "(void)("); emit_expr_for_effect(c, root, b); buf_printf(b, "); _dk%d = 1; ", t); }
@@ -5176,6 +5188,8 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
       else if (cn && comp_scope_of(c, id) && comp_scope_of(c, id)->class_id >= 0 &&
                (call_answers(c, v, comp_scope_of(c, id)->class_id, cn, 0, NULL)))
         res = "method";
+      /* a method of Object's, private too: any self but one below BasicObject alone has it */
+      else if (cn && defined_object_method(c, v, cn)) res = "method";
       else if (cn && defined_bare_builtin(c, id, cn)) res = "method";
       /* builtin kernel functions the compiler always resolves */
       else if (cn) {
@@ -6400,6 +6414,15 @@ static int untyped_boxed_call(Compiler *c, int node) {
   int recv = nt_ref(c->nt, node, "receiver");
   return recv >= 0 && repr_of(c, recv).kind == RK_BOXED;
 }
+/* Is node a builtin `then` with a block whose value has no type: a block that never gives one? */
+static int untyped_then_call(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  node = nt_paren_single(nt, node);
+  if (node < 0 || nt_kind(nt, node) != NK_CallNode || repr_as_ty(c, node) != TY_UNKNOWN) return 0;
+  const char *nm = nt_str(nt, node, "name");
+  return is_tap_alias(nm) && !is_tap_name(nm) && nt_kind(nt, nt_ref(nt, node, "block")) == NK_BlockNode &&
+         (cplan_builtin_call(c, node) || !user_defines_or_reads(c, nm));
+}
 
 /* And/or, a rescue modifier and a begin block in value position (emit_expr_node's arms, in their order) */
 /* Classify a rescue-modifier expression `e` against target slot `rt` (`id` is
@@ -6805,7 +6828,7 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
     int t = ++g_tmp;
     buf_puts(b, "({ ");
     emit_res_ctype(c, rt, res_o, b);
-    buf_printf(b, " _t%d = %s; sp_exc_check_depth(); sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp; sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n", t, res_o ? oint_nil(rt) : slot_zero(c, rt));
+    buf_printf(b, " _t%d = %s; sp_exc_enter();\n", t, res_o ? oint_nil(rt) : slot_zero(c, rt));
     buf_puts(b, "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
     /* expression arm -- assign result to temp (skip diverging exprs like raise) */
     Repr er = repr_of(c, e);
@@ -6851,27 +6874,13 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
     /* restore the handled-exception depth too: a body that exits by raising
        out of its own rescue leaves its push behind, and `$!` would keep
        reading it long after the handler is gone (#3726) */
-    buf_puts(b, " SP_EXC_POP(1);\n}\nelse {\n  sp_exc_top--;\n  sp_gc_nroots = sp_exc_rootmark[sp_exc_top];\n  "
-                "sp_rescue_sp = sp_rescue_mark[sp_exc_top];\n  "
-                "if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();\n  "
-                /* a bare rescue catches StandardError and its descendants only:
-                   this arm caught everything, so a subclass of Exception was
-                   swallowed (#3725) */
-                "if (!sp_exc_is_standard_error((const char *)sp_last_exc_cls)) {\n    "
-                "  sp_pending_exc_obj = sp_exc_obj[sp_exc_top]; sp_bt_keep = 1;\n    "
-                "  sp_raise_cls((const char *)sp_last_exc_cls, sp_exc_msg[sp_exc_top]);\n  "
-                "}\n  ");
-    /* materialize the handled exception and push it so `$!` (and #cause
-       threading for a nested raise) see it inside the fallback, exactly like
-       a full rescue arm; popped when the arm value settles. */
-    int tce = ++g_tmp;
-    buf_printf(b, "sp_Exception *_t%d = sp_exc_obj[sp_exc_top] ? (sp_Exception *)sp_exc_obj[sp_exc_top]"
-                  " : sp_exc_new_for_catch(sp_exc_cls[sp_exc_top], sp_exc_msg[sp_exc_top]);\n  ", tce);
-    /* an exception never loses a cause it already carries, as in
-       emit_rescue (#3745); an explicit `cause:` was set by the raise */
-    buf_printf(b, "if (!_t%d->cause) { sp_gc_wb((void *)_t%d); _t%d->cause = (sp_Exception *)sp_pending_cause; } sp_pending_cause = NULL;\n  ", tce, tce, tce);
-    buf_printf(b, "sp_rescue_push((void *)_t%d);\n  ", tce);
-    buf_printf(b, "sp_exc_take_backtrace(_t%d);\n  ", tce);
+    buf_puts(b, " SP_EXC_POP(1);\n}\nelse {\n  if (!sp_exc_landed()) sp_unwind_resume();\n  "
+                /* a bare rescue catches StandardError and its descendants only
+                   (NULL; #3725). The exception is made and pushed so `$!` (and
+                   #cause threading for a nested raise) see it inside the
+                   fallback, exactly like a full rescue arm; popped when the
+                   arm value settles. */
+                "(void)sp_exc_rescue(NULL, 1);\n  ");
     /* rescue arm: its preludes (e.g. a hoisted `$!` read) must land INSIDE
        this else block, after the push -- swap g_pre to a local buffer. */
     if (r >= 0) {

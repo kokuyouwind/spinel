@@ -90,6 +90,7 @@ sp_RbVal (*sp_obj_each_gen_fn)(sp_RbVal) = NULL;
 int (*sp_obj_yields_pair_fn)(sp_RbVal) = NULL;
 sp_RbVal (*sp_obj_to_ary_fn)(sp_RbVal) = NULL;
 int (*sp_obj_has_to_ary_fn)(sp_RbVal) = NULL;
+sp_RbVal (*sp_obj_missing_to_str_fn)(sp_RbVal) = NULL;
 sp_RbVal (*sp_obj_dig_fn)(sp_RbVal, sp_int, const sp_RbVal *, int *) = NULL;
 sp_RbVal (*sp_obj_deconstruct_fn)(sp_RbVal) = NULL;
 int (*sp_obj_is_data_fn)(int) = NULL;
@@ -99,6 +100,8 @@ sp_RbVal (*sp_obj_to_s_fn)(int cls_id, void *p, int *found) = NULL;
 sp_RbVal (*sp_builtin_display_fn)(sp_RbVal v, int inspect, int *found) = NULL;
 sp_int (*sp_obj_to_int_fn)(int cls_id, void *p, int *ok) = NULL;
 sp_RbVal (*sp_obj_to_str_fn)(int cls_id, void *p, int *found) = NULL;
+sp_RbVal (*sp_join_asked_fn)(int cls_id, void *p, int *found) = NULL;
+int sp_join_has_to_str = 0;
 const char *(*sp_bm_desc_fn)(void *bm) = NULL;
 const char *(*sp_obj_to_path_fn)(int cls_id, void *p) = NULL;
 sp_RbVal (*sp_root_conv_fn)(int which, sp_RbVal self, int *found) = NULL;
@@ -653,6 +656,7 @@ void sp_gc_mark(void *obj) {
     unsigned *w=sp_gc_hdr_flags(h);unsigned o=SP_ATOMIC_LOAD(w,__ATOMIC_RELAXED);
     if((o&SP_GC_FL_MARK_MASK)==sp_gc_mark_gen)return;
     if(sp_gc_minor&&(o&SP_GC_FL_OLD))return;
+    if(SP_UNLIKELY(sp_gc_hdr_is_static(h)))return;
     is_slab=sp_slab_owns(h);
     for(;;){
       unsigned nw=(o&~SP_GC_FL_MARK_MASK)|sp_gc_mark_gen;
@@ -665,7 +669,7 @@ void sp_gc_mark(void *obj) {
   }
   else
 #endif
-  {if(h->marked==sp_gc_mark_gen)return;if(sp_gc_minor&&h->old)return;h->marked=sp_gc_mark_gen;sp_gc_mkl_marked++;sp_gc_mkl_bytes+=h->size;is_slab=sp_slab_owns(h);if(!h->old){sp_gc_mkl_young+=h->size;was_young=1;if(sp_gc_conc_promote||is_slab)h->old=1;/* promoted here, under the barrier: concurrent sweep and slab sweeps never write this bit */}}
+  {if(h->marked==sp_gc_mark_gen)return;if(sp_gc_minor&&h->old)return;if(SP_UNLIKELY(sp_gc_hdr_is_static(h)))return;h->marked=sp_gc_mark_gen;sp_gc_mkl_marked++;sp_gc_mkl_bytes+=h->size;is_slab=sp_slab_owns(h);if(!h->old){sp_gc_mkl_young+=h->size;was_young=1;if(sp_gc_conc_promote||is_slab)h->old=1;/* promoted here, under the barrier: concurrent sweep and slab sweeps never write this bit */}}
   /* A slab object: its generation is a bit in its chunk, and the mark is what
      promotes it -- the sweep reads the bitmaps and never this header. The
      header's `old` bit was already set above along with the mark stamp. */
@@ -1565,6 +1569,7 @@ static int sp_ivt_key_live(const void *obj, int full) {
   unsigned char pm = ((const unsigned char *)obj)[-1];
   if (pm == SP_STR_MARKER_STATIC || pm == SP_STR_MARKER_PAYLOAD || pm == SP_STR_MARKER_RETIRED || pm == SP_STR_MARKER_FROZEN || pm == SP_STR_MARKER_STATIC_HDR) return 1;
   const sp_gc_hdr *h = (const sp_gc_hdr *)obj - 1;
+  if (sp_gc_hdr_is_static(h)) return 1;   /* a static literal: never stamped, never freed */
   return full ? h->marked == sp_gc_mark_gen : (h->old || h->marked == sp_gc_mark_gen);
 }
 
@@ -1688,7 +1693,11 @@ static void sp_fd_retired_sweep(void) {
     for (int i = 0; i < r->n; i++) {
       sp_str_hdr *fh = (sp_str_hdr *)r->v[i];
       if (fh->hash == (uint64_t)sp_gc_mark_gen) { r->sz[keep] = r->sz[i]; r->v[keep++] = r->v[i]; }
+#ifdef SP_BIG_MAP_MIN
+      else if (r->sz[i] < SP_BIG_MAP_MIN || !sp_big_unmap(r->v[i])) free(r->v[i]);   /* (sp_fd_free) */
+#else
       else free(r->v[i]);
+#endif
     }
     r->n = keep;
     /* (a burst doubled the list; give the room back once it is mostly empty) */
@@ -1817,8 +1826,8 @@ static void sp_gc_collect_body(void){
   { int keep = 0;
     for (int pi = 0; pi < sp_gc_npinned; pi++) {
       sp_gc_hdr *ph = (sp_gc_hdr *)sp_gc_pinned[pi] - 1;
-      int live = full ? (ph->marked == sp_gc_mark_gen)
-                      : (ph->old || ph->marked == sp_gc_mark_gen);
+      int live = sp_gc_hdr_is_static(ph) || (full ? (ph->marked == sp_gc_mark_gen)
+                                                 : (ph->old || ph->marked == sp_gc_mark_gen));
       if (live) sp_gc_pinned[keep++] = sp_gc_pinned[pi];
       else ph->pinned = 0;
     }
@@ -2118,6 +2127,9 @@ static void sp_gc_collect_body(void){
     /* the object heap's own chunks first: what the slab hands back here is
        what malloc_trim used to find in the arena */
     sp_slab_release();
+#ifdef SP_BIG_MAP_MIN
+    sp_big_release();
+#endif
     sp_gc_trim_request();
   }
   SP_GC_PH(sp_gc_ph_trim);

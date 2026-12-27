@@ -4741,6 +4741,8 @@ TyKind an_class_concrete(Compiler *c, int id, const char *name, TyKind t) {
        (cplan_target_binds), `def self.split(s, keys, values, present)` */
     if (!cplan_target_binds(c, id, targets[i])) continue;
     TyKind r = (TyKind)s->ret;
+    /* (one that yields answers what the call's block gives it, which its own type does not say) */
+    if (s->yields && r == TY_UNKNOWN) return an_class_concrete_ret(c, id, t, TY_POLY);
     if (r == j || ty_is_unknown_or_void(r)) continue;
     if (r == TY_NIL && an_ty_holds_nil(j)) continue;
     /* two Arrays meet in the boxed Array, which holds either: a String's
@@ -5588,18 +5590,68 @@ static int an_root_default_answers(Compiler *c, int call_id, TyKind *out) {
   return 1;
 }
 
-/* The row of kind k a boxed value of that kind answers the call from (poly_kind_row_call): an Integer's, a
-   Float's, or a Dir handle's where the program makes one, at a count CRuby takes */
+/* The builtin kinds a boxed value answers its own rows for (poly_kind_row), each with the class CRuby counts its
+   arguments by. A String, an Array and a Hash are read through their faces (types.h), which hand a copy of some of their
+   representations: only their readers are asked (poly_kind_answers). */
+const PolyRowKind poly_row_kinds[] = {
+  { TY_INT, "Integer", "_t%d.tag == SP_TAG_INT" },
+  { TY_FLOAT, "Float", "_t%d.tag == SP_TAG_FLT" },
+  { TY_SYMBOL, "Symbol", "_t%d.tag == SP_TAG_SYM" },
+  { TY_RANGE, "Range", "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE" },
+  { TY_FLOAT_RANGE, "Range", "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_FLOAT_RANGE" },
+  { TY_STR_RANGE, "Range", "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_STR_RANGE" },
+  { TY_TIME, "Time", "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME" },
+  { TY_RATIONAL, "Rational", "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RATIONAL" },
+  { TY_COMPLEX, "Complex", "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_COMPLEX" },
+  { TY_REGEX, "Regexp", "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX" },
+  { TY_MATCHDATA, "MatchData", "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_MATCHDATA" },
+  { TY_ENUMERATOR, "Enumerator", "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_ENUMERATOR" },
+  /* (an UnboundMethod shares the id and has none of Method's rows) */
+  { TY_METHOD, "Method", "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_METHOD && !((sp_BoundMethod *)_t%d.v.p)->unbound" },
+  { TY_PROC, "Proc", "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_PROC" },
+  { TY_QUEUE, "Queue", "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_QUEUE" },
+  { TY_MUTEX, "Mutex", "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_MUTEX" },
+  { TY_IO, "File", "_t%d.tag == SP_TAG_OBJ && sp_poly_io_owns(_t%d) && !sp_poly_io_is_stat(_t%d)" },
+  { TY_DIR, "Dir", "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_DIR" },
+  { TY_STRING, "String", "sp_poly_face_str_ok(_t%d)" },
+  { TY_POLY_ARRAY, "Array", "sp_poly_face_array_ok(_t%d)" },
+  { TY_POLY_POLY_HASH, "Hash", "sp_poly_face_hash_ok(_t%d)" },
+  { TY_UNKNOWN, NULL, NULL }
+};
+
+/* A String, an Array or a Hash works on a copy under its face, which a mutator has to write back: the face table's rows
+   say how, so no other row or method of the name is asked */
+static int poly_kind_reads_copy(TyKind k, const char *name) {
+  if (k != TY_STRING && k != TY_POLY_ARRAY && k != TY_POLY_POLY_HASH) return 0;
+  size_t n = strlen(name);
+  return n == 0 || name[n - 1] == '!' || name[n - 1] == '=' || bop_name_mutates(name, 0);
+}
+
+/* The row of kind k a boxed value of that kind answers the call from (poly_kind_row_call), at a count CRuby
+   takes; a Dir handle's where the program makes one */
 const BuiltinOp *poly_kind_row(Compiler *c, TyKind k, const char *name, int argc, int has_block) {
   int mn, mx;
   const char *lo, *hi;
-  const char *cls = k == TY_INT ? "Integer" : k == TY_FLOAT ? "Float" : k == TY_DIR && an_program_makes_dir(c) ? "Dir" : NULL;
-  if (!cls || !builtin_class_arity_spec(cls, name, &mn, &mx, &lo, &hi) || argc < mn || argc > mx) return NULL;
+  const PolyRowKind *p = poly_row_kinds;
+  while (p->cls && p->kind != k) p++;
+  if (!p->cls || (k == TY_DIR && !an_program_makes_dir(c)) || poly_kind_reads_copy(k, name)) return NULL;
+  if (!builtin_class_arity_spec(p->cls, name, &mn, &mx, &lo, &hi) || argc < mn || argc > mx) return NULL;
   const BuiltinOp *op = bop_find(k, name, argc, has_block);
   return op && !ty_is_unknown_or_void(op->result) ? op : NULL;
 }
 
-/* A boxed Integer, Float or Dir answers a name its kind's row states, when no rule
+/* Does the class of kind p have a public method of the name, by CRuby's own tables, that a call on a receiver typed
+   p can answer for a boxed one? The typed call counts the arguments itself. */
+int poly_kind_answers(Compiler *c, const PolyRowKind *p, const char *name) {
+  if (p->kind == TY_DIR && !an_program_makes_dir(c)) return 0;
+  /* (a method of every object's is served, or refused, for the boxed receiver itself: define_singleton_method) */
+  const char *own = NULL;
+  if (core_method_vis(p->cls, name, 1, &own) != 1 || !own) return 0;
+  if (sp_streq(own, "Kernel") || sp_streq(own, "Object") || sp_streq(own, "BasicObject")) return 0;
+  return !poly_kind_reads_copy(p->kind, name);
+}
+
+/* A boxed value of one of poly_row_kinds answers a name its kind's row states, when no rule
    typed the call and no class of the program answers it: the value is
    whichever kind the box holds, so the call is boxed (codegen's tag-guarded
    arms through the rows, poly_kind_arms_open). Typed here, so the
@@ -5613,9 +5665,13 @@ static int poly_kind_row_call(Compiler *c, int id) {
   int argc; const int *argv = call_args(nt, id, &argc);
   if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) return 0;
   int blk = nt_ref(nt, id, "block") >= 0;
-  return !an_user_defines_or_reads(c, name) && !cplan_boxed_own_arm(c, name, argc) &&
-         (poly_kind_row(c, TY_INT, name, argc, blk) || poly_kind_row(c, TY_FLOAT, name, argc, blk) ||
-          poly_kind_row(c, TY_DIR, name, argc, blk));
+  /* (`lazy` on a boxed value is the lazy lowering's, which asks for a call no rule typed) */
+  if (sp_streq(name, "lazy") || an_user_defines_or_reads(c, name) || cplan_boxed_own_arm(c, name, argc)) return 0;
+  /* (a scan of an operand that is no pattern is served by an emitter of its own, whose Array is not boxed) */
+  int scan = sp_streq(name, "scan");
+  for (const PolyRowKind *p = poly_row_kinds; p->cls && !(scan && p->kind == TY_STRING); p++)
+    if (poly_kind_row(c, p->kind, name, argc, blk) || poly_kind_answers(c, p, name)) return 1;
+  return 0;
 }
 
 void an_user_call_record(Compiler *c, int id, int mi, int via, int owner_ci) {
@@ -6875,6 +6931,7 @@ static int infer_poly_numeric_conc_fallback(Compiler *c, int id, const NodeTable
     { "isatty",              0, APR_AC_ANY, 0, TY_BOOL },
     { "sync",                0, APR_AC_ANY, 0, TY_BOOL },
     { "timeout",             0, 0,          APR_DIRECT, TY_POLY },
+    { "ioctl",               0, APR_AC_ANY, 0, TY_INT },
     { NULL, 0, 0, 0, TY_UNKNOWN }
   };
   static AnPolyRuleTable conc_tbl = { .rules = AN_POLY_CONC_RULES };
@@ -7826,9 +7883,11 @@ static int rand_lit_range_float(Compiler *c, int arg) {
 
 /* Does the program make a Complex: an imaginary literal, the Complex
    constant, Kernel#Complex, a to_c, a Numeric#i, or a **, **= or pow whose
-   exponent is not an Integer literal (a negative real ** a fraction)? Asked
-   once per compile, for the boxed result of Math.sqrt, so a program with no
-   Complex keeps a Float one. */
+   exponent may not be an Integer (a negative real ** a fraction)? A real
+   ** an Integer is real, pow(b, m) is modular, and the branch a
+   x.is_a?(Complex) guards runs only once a Complex exists. Asked again each round,
+   as the exponents' types settle, for the boxed result of Math.sqrt, so a
+   program with no Complex keeps a Float one. */
 /* Can a boxed value hold a Bignum in the default mode: does the program
    write an Integer literal past sp_int, or a call that answers a Bignum
    (`2 ** 70`)? Asked again each round, as the calls' types settle. */
@@ -7851,22 +7910,51 @@ static int an_poly_to_i_may_big(Compiler *c, int recv, const char *name, int arg
   return !g_promote_mode && recv >= 0 && argc == 0 && is_to_integer(name) &&
          an_program_makes_bigint(c) && cls_fact_may_hold_builtin(c, recv, CORE_INTEGER);
 }
+/* x.is_a?(Complex) (kind_of?, instance_of?) holds only of a Complex made
+   elsewhere, unless the program defines one of those names itself */
+static int complex_class_test(Compiler *c, const NodeTable *nt, int n) {
+  if (n < 0 || nt_kind(nt, n) != NK_CallNode) return 0;
+  const char *nm = nt_str(nt, n, "name");
+  if (!nm || !(sp_streq(nm, "is_a?") || sp_streq(nm, "kind_of?") || sp_streq(nm, "instance_of?")) ||
+      an_user_defines_or_reads(c, nm)) return 0;
+  int ac = 0; const int *av = call_args(nt, n, &ac);
+  const char *cn = ac == 1 && nt_kind(nt, av[0]) == NK_ConstantReadNode ? nt_str(nt, av[0], "name") : NULL;
+  return cn && sp_streq(cn, "Complex");
+}
+/* A node in such a test's argument, or in the branch an if on it guards
+   (Integer#fdiv's Complex arm), runs only once a Complex exists */
+static int under_complex_test(Compiler *c, const NodeTable *nt, const int *par, int id) {
+  for (int ch = id, p = par[id], hops = 0; p >= 0 && hops < 100000; ch = p, p = par[p], hops++) {
+    if (complex_class_test(c, nt, p) && nt_ref(nt, p, "arguments") == ch) return 1;
+    if (nt_kind(nt, p) == NK_IfNode && nt_ref(nt, p, "statements") == ch &&
+        complex_class_test(c, nt, nt_ref(nt, p, "predicate"))) return 1;
+  }
+  return 0;
+}
+static int pow_exponent_integer(Compiler *c, const NodeTable *nt, int e) {
+  if (nt_kind(nt, e) == NK_IntegerNode) return 1;
+  TyKind t = infer_type(c, e);
+  return t == TY_INT || t == TY_BIGINT;
+}
 int an_program_makes_complex(Compiler *c, const NodeTable *nt) {
-  static const Compiler *mc_c; static int mc;
-  if (mc_c == c) return mc;
-  mc_c = c;
+  static const Compiler *mc_c; static int mc_round = -1, mc;
+  if (mc_c == c && mc_round == g_infer_round) return mc;
+  mc_c = c; mc_round = g_infer_round;
+  mc = 1;  /* an exponent's type that asks again meanwhile */
   int n = 0;
+  const int *par = nt_parents((NodeTable *)nt);
   nt_nodes_of_kind(nt, NK_ImaginaryNode, &n);
-  mc = n > 0;
+  int r = n > 0;
   static const NodeKind kinds[] = { NK_ConstantReadNode, NK_ConstantPathNode, NK_CallNode };
-  for (int k = 0; !mc && k < 3; k++) {
+  for (int k = 0; !r && k < 3; k++) {
     const int *ids = nt_nodes_of_kind(nt, kinds[k], &n);
-    for (int i = 0; !mc && i < n; i++) {
+    for (int i = 0; !r && i < n; i++) {
       const char *nm = nt_str(nt, ids[i], "name");
-      mc = nm && (sp_streq(nm, "Complex") || (kinds[k] == NK_CallNode && (sp_streq(nm, "to_c") || sp_streq(nm, "i"))));
-      if (!mc && nm && kinds[k] == NK_CallNode && (sp_streq(nm, "**") || sp_streq(nm, "pow"))) {
+      r = nm && (sp_streq(nm, "Complex") || (kinds[k] == NK_CallNode && (sp_streq(nm, "to_c") || sp_streq(nm, "i"))));
+      if (r && par && sp_streq(nm, "Complex") && under_complex_test(c, nt, par, ids[i])) r = 0;
+      if (!r && nm && kinds[k] == NK_CallNode && (sp_streq(nm, "**") || sp_streq(nm, "pow"))) {
         int ac = 0; const int *av = call_args(nt, ids[i], &ac);
-        mc = ac >= 1 && nt_kind(nt, av[0]) != NK_IntegerNode;
+        r = ac == 1 && !pow_exponent_integer(c, nt, av[0]);
       }
     }
   }
@@ -7874,15 +7962,15 @@ int an_program_makes_complex(Compiler *c, const NodeTable *nt) {
                                   NK_ClassVariableOperatorWriteNode, NK_GlobalVariableOperatorWriteNode,
                                   NK_IndexOperatorWriteNode, NK_CallOperatorWriteNode,
                                   NK_ConstantOperatorWriteNode, NK_ConstantPathOperatorWriteNode };
-  for (size_t q = 0; !mc && q < sizeof opw / sizeof opw[0]; q++) {
+  for (size_t q = 0; !r && q < sizeof opw / sizeof opw[0]; q++) {
     const int *ids = nt_nodes_of_kind(nt, opw[q], &n);
-    for (int i = 0; !mc && i < n; i++) {
+    for (int i = 0; !r && i < n; i++) {
       const char *op = nt_str(nt, ids[i], "binary_operator");
       int v = nt_ref(nt, ids[i], "value");
-      mc = op && sp_streq(op, "**") && v >= 0 && nt_kind(nt, v) != NK_IntegerNode;
+      r = op && sp_streq(op, "**") && v >= 0 && !pow_exponent_integer(c, nt, v);
     }
   }
-  return mc;
+  return mc = r;
 }
 /* The nodes that may make an endless or beginless Range, and whether the
    program writes an Enumerator of no fixed size: what the two questions
@@ -12003,7 +12091,7 @@ static int infer_runtime_value_call(Compiler *c, int id, const NodeTable *nt, co
     if (infer_indexed_each_terminal(c, id, nt, name, recv, out)) return 1;
     const BuiltinOp *op = an_bop_find(c, id, rt, name, argc, nt_ref(nt, id, "block") >= 0);
     if (op && op->result != TY_UNKNOWN) { *out = an_bop_result(c, op, rt, id, argc, argv); return 1; }
-    if (sp_streq(name, "+") && argc == 1 && infer_type(c, argv[0]) == TY_ENUMERATOR) { *out = TY_ENUMERATOR; return 1; }  /* #2481 */
+    if (sp_streq(name, "+") && argc == 1 && infer_type(c, argv[0]) != TY_UNKNOWN) { *out = TY_ENUMERATOR; return 1; }
     /* Stored-enumerator block form returns the underlying each return (the
        boxed source). Immediate chains (arr.each.with_index { } and the
        map/select shapes) keep their own typed arms below -- skip a blockless
@@ -14377,6 +14465,8 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   /* Range of Times / objects answers from its rows, unless Range reopens include? / === */
   if (recv >= 0) {
     TyKind rrt = infer_type(c, recv);
+    /* (`private :sort`, then `bag.sort`: a raise, whose value no builtin's type tells) */
+    if (ty_is_object(rrt) && comp_mixin_call_refused(c, id, ty_object_class(rrt), name)) return TY_POLY;
     if ((rrt == TY_TIME_RANGE || rrt == TY_OBJ_RANGE) &&
         !(g_range_self_boxed && ty_range_boxed_kind(rrt) && (sp_streq(name, "include?") || sp_streq(name, "===")) &&
           cplan_range_boxed_runs(c, id, name, rrt))) {
@@ -16584,6 +16674,90 @@ static int range_end_reads_poly_elem_d(Compiler *c, int n, int depth) {
 }
 static int range_end_reads_poly_elem(Compiler *c, int n) { return range_end_reads_poly_elem_d(c, n, 0); }
 
+/* Is a boxed Range end shown to be an Integer (or nil), which --int-overflow=promote boxes because it may grow? An
+   Integer literal, a typed Integer, an operator over such operands, a parameter or an instance variable whose class
+   facts are Integer's alone, and a local each of whose writes stores one. A local met again within its own writes
+   (`i = i + 1`) is what the others make it. */
+typedef struct { const char *vn[16]; Scope *sc[16]; int n; } RangeEndInts;
+static int range_end_integer_d(Compiler *c, int n, RangeEndInts *in);
+typedef struct { Compiler *c; RangeEndInts *in; int root, miss; } RangeEndIntLeaves;
+static int range_end_integer_leaf(const VpLeaf *lf, void *ud) {
+  RangeEndIntLeaves *r = ud;
+  if (lf->kind == VPK_NIL || lf->kind == VPK_JUMP) return 0;
+  if (lf->kind != VPK_EXPR || lf->node == r->root || !range_end_integer_d(r->c, lf->node, r->in)) { r->miss = 1; return 1; }
+  return 0;
+}
+static int range_end_fact_integer(const ClsSet *s) {
+  if (!s || s->all || s->n > 0 || s->os || s->pr || s->bc || !cls_bk_has(s, CORE_INTEGER)) return 0;
+  for (int k = 0; k <= CORE_N; k++)
+    if (k != CORE_INTEGER && k != CORE_NILCLASS && cls_bk_has(s, k)) return 0;
+  return 1;
+}
+static int range_end_int_op(const char *nm) {
+  static const char *const OPS[] = { "+", "-", "*", "/", "%", "|", "&", "^", "<<", ">>", NULL };
+  for (int i = 0; nm && OPS[i]; i++) if (sp_streq(nm, OPS[i])) return 1;
+  return 0;
+}
+static int range_end_integer_d(Compiler *c, int n, RangeEndInts *in) {
+  const NodeTable *nt = c->nt;
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  switch (k) {
+  case NK_IntegerNode: case NK_NilNode: return 1;
+  case NK_ParenthesesNode: case NK_StatementsNode: case NK_IfNode: case NK_UnlessNode: case NK_ElseNode:
+  case NK_AndNode: case NK_OrNode: case NK_CaseNode: case NK_BeginNode: {
+    RangeEndIntLeaves r = { c, in, n, 0 };
+    for_each_value_position(nt, n, VP_AND_LEFT | VPS_ALL, range_end_integer_leaf, &r);
+    return !r.miss;
+  }
+  case NK_InstanceVariableReadNode: return range_end_fact_integer(cls_fact_node(c, n));
+  case NK_CallNode: {
+    const char *nm = nt_str(nt, n, "name");
+    int recv = nt_ref(nt, n, "receiver"), an = 0;
+    const int *av = nt_call_args(nt, n, &an);
+    if (recv >= 0 && nm && nt_ref(nt, n, "block") < 0 &&
+        ((an == 1 && range_end_int_op(nm)) || (an == 0 && (sp_streq(nm, "-@") || sp_streq(nm, "abs") || sp_streq(nm, "succ") ||
+                                                           sp_streq(nm, "pred")))) &&
+        range_end_integer_d(c, recv, in) && (an == 0 || range_end_integer_d(c, av[0], in)))
+      return 1;
+    break;
+  }
+  case NK_LocalVariableReadNode: {
+    const char *vn = nt_str(nt, n, "name");
+    Scope *sc = comp_scope_of(c, n);
+    LocalVar *lv = vn && sc ? scope_local(sc, vn) : NULL;
+    if (!lv) return 0;
+    if (lv->type == TY_INT || lv->type == TY_BIGINT) return 1;
+    for (int i = 0; i < in->n; i++) if (in->sc[i] == sc && sp_streq(in->vn[i], vn)) return 1;
+    if (in->n == 16) return 0;
+    int arg = lv->is_param || lv->is_block_param, writes = 0, ok = 1;
+    if (arg && !range_end_fact_integer(cls_fact_node(c, n))) return 0;
+    in->vn[in->n] = vn; in->sc[in->n++] = sc;
+    for (int w = comp_lvw_first_sc(c, (int)(sc - c->scopes), vn); ok && w >= 0; w = comp_lvw_next_sc(c, w)) {
+      const char *wn = nt_str(nt, w, "name");
+      if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != sc) continue;
+      int val = nt_ref(nt, w, "value");
+      if (val < 0 && nt_kind(nt, w) == NK_LocalVariableTargetNode) val = range_end_masgn_value(nt, w);
+      writes++;
+      ok = val >= 0 && (nt_kind(nt, w) != NK_LocalVariableOperatorWriteNode || range_end_int_op(nt_str(nt, w, "binary_operator"))) &&
+           range_end_integer_d(c, val, in);
+    }
+    in->n--;
+    return ok && (arg || writes > 0);
+  }
+  default: break;
+  }
+  if (range_end_asking) return 0;
+  range_end_asking = 1;
+  TyKind t = infer_type(c, n);
+  range_end_asking = 0;
+  return t == TY_INT || t == TY_BIGINT || t == TY_NIL;
+}
+static int range_end_integer(Compiler *c, int n) {
+  RangeEndInts in = { .n = 0 };
+  return n < 0 || range_end_integer_d(c, n, &in);
+}
+
 /* The kind of an empty `[]`, or of a bare `Array.new`, which carries no
    element type either, from the use that fixes it (mark_empty_array_operands),
    else UNKNOWN. */
@@ -16998,10 +17172,10 @@ static TyKind infer_range_node(Compiler *c, const NodeTable *nt, int id) {
   /* Ends that are both boxed, or one boxed beside an absent or nil one
      (`a[0]..a[1]` over a mixed Array): only the values at run time tell an
      Integer, Float or String range apart, except when indexing a sequence,
-     asking size on an endless range, or under promote mode without poly-elem
-     / non-number evidence. */
+     asking size on an endless range, or under promote mode where both are
+     shown to be Integers (range_end_integer). */
   if (((lt == TY_POLY && (hi_open || ht == TY_POLY)) || (ht == TY_POLY && lo_open)) &&
-      (!g_promote_mode || range_end_reads_poly_elem(c, lo) || range_end_reads_poly_elem(c, hi) ||
+      (!g_promote_mode || !range_end_integer(c, lo) || !range_end_integer(c, hi) || range_end_reads_poly_elem(c, lo) || range_end_reads_poly_elem(c, hi) ||
        range_end_no_number(c, lo) || range_end_no_number(c, hi)) &&
       !range_indexes_seq(c, id) &&
       !(hi < 0 && nt_int(nt, id, "size_recv", 0)))
@@ -17020,6 +17194,7 @@ static TyKind infer_splat_node(Compiler *c, const NodeTable *nt, int id) {
   if (nt_int(nt, inner, "splat_value", 0)) return TY_POLY_ARRAY;
   if (ik == NK_RangeNode) {
     int lo = nt_ref(nt, inner, "left");
+    if (infer_type(c, inner) == TY_POLY) return TY_POLY;   /* (a Range of any kind: infer_range_node) */
     return (lo >= 0 && infer_type(c, lo) == TY_STRING) ? TY_STRING : TY_INT;
   }
   TyKind it = infer_type(c, inner);

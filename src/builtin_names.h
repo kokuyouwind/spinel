@@ -190,6 +190,8 @@ BlockUse builtin_method_block_use(const char *cls, const char *m, int *nyield, c
 /* Does some builtin class's instance method m leave a block it is given unused, and none of them run or keep it? */
 int builtin_name_ignores_block(const char *m);
 int builtin_kernel_fn_span(const char *name, int with_block, int *lo, int *hi);
+int kernel_fn_few_counts(const char *name, int *lo, int *hi);   /* the counts of exit, abort, sleep .., which that table lacks */
+int kernel_fn_few_refuses(const char *name, int argc, char *exp, size_t n);
 int builtin_super_cmethod_known(const char *cls, const char *name);
 void builtin_cmethod_each(const char *cls, void (*fn)(void *, const char *), void *ud);
 int builtin_io_method_known(const char *m);
@@ -556,6 +558,7 @@ int is_method_missing_name(const char *n); /* method_missing respond_to_missing?
 extern const char METHOD_MISSING_NAME[];   /* "method_missing", the name a lookup of that method asks */
 int is_method_missing_method(const char *n);   /* method_missing itself, not respond_to_missing? (is_method_missing_name) */
 extern const char RESPOND_TO_MISSING_NAME[];   /* "respond_to_missing?", what a Method capture asks of a name it finds no method by */
+extern const char MISSING_TO_STR_NAME[];   /* "__missing to_str", to_str by a class's method_missing (desugar_missing_to_ary) */
 int is_respond_to_missing_method(const char *n);   /* respond_to_missing? itself */
 int definition_form_hooks(const char *form, int sg, const char **out); /* the hooks a definition form fires: included and append_features for include, method_added for attr_accessor, ... (up to 2) */
 static inline int is_const_missing_name(const char *n) { return n && sp_streq(n, "const_missing"); } /* const_missing */

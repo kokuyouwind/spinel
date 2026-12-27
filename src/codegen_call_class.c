@@ -448,17 +448,19 @@ static void emit_respond_cells(Compiler *c, int id, const char *name, int cls, v
   CplanCells pub, all;
   if ((g->ia != 1 && (!cplan_respond_runtime_cells(c, id, cls, name, 0, &pub) || !emit_cells_answer(c, &pub, NULL))) ||
       (g->ia != 0 && (!cplan_respond_runtime_cells(c, id, cls, name, 1, &all) || !emit_cells_answer(c, &all, NULL)))) return;
-  /* (Object's method: every value's whose class has none of the name ahead of Object's, a builtin's below Object
-     none, a program class's none of its own) */
-  if (cls == comp_core_class(c, CORE_OBJECT) && !builtin_name_below_object(name)) {
+  /* (Object's method: every value's whose class has none of the name ahead of Object's, a program class's none of its
+     own, and a builtin's none: `puts` of an IO, which a run-time test of the value tells) */
+  int root = cls == comp_core_class(c, CORE_OBJECT);
+  if (root) {
     buf_printf(g->b, "(!strcmp(_q%d, \"", g->tmp);
     emit_c_escaped(g->b, name);
     buf_puts(g->b, "\")");
     for (int k = 0; k < c->nclasses; k++)
       if (k != cls && cplan_class_answers_ahead_of_object(c, id, k, name)) buf_printf(g->b, " && _k%d != %d", g->tmp, k);
+    if (core_method_name_any(name)) buf_printf(g->b, " && !sp_poly_responds_builtin(_t%d, _q%d)", g->tmp, g->tmp);
     buf_puts(g->b, ") ? ");
   }
-  Buf *o = cls == comp_core_class(c, CORE_OBJECT) && !builtin_name_below_object(name) ? g->b : &g->arms[cls];
+  Buf *o = root ? g->b : &g->arms[cls];
   if (o != g->b) {
     buf_printf(o, " %sif (!strcmp(_q%d, \"", o->len ? "else " : "", g->tmp);
     emit_c_escaped(o, name);
@@ -7932,6 +7934,8 @@ static void emit_bare_new_arm(Compiler *c, int id, int k, const CtorPlan *kcp_in
     else {
       Buf apre = {0}, acall = {0};
       CgPre sv_pre = cg_pre_enter(&apre, 0);
+      /* (no initialize on the class's chain takes no argument) */
+      if (kcp->table_initm < 0 && dargc > 0) emit_new_arity_check(c, id, k, dargc, dargv, &apre);
       buf_printf(&acall, "sp_%s_new(", c->classes[k].c_name);
       emit_ctor_new_args(c, id, k, kcp->table_initm, scls, &acall);
       buf_puts(&acall, ")");
@@ -8219,6 +8223,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         if (ncls->nsub_root > 0 && initm < 0 && argc > 0 && ctor_args_selectable(c, argc, argv) &&
             emit_native_sub_constructor(c, id, new_cls, argc, argv, b)) return 1;
         if (emit_ctor_site_alloc(c, id, new_cls, nt_ref(nt, id, "arguments"), scls, b)) return 1;
+        if (initm < 0 && argc > 0 && g_pre) emit_new_arity_check(c, id, new_cls, argc, argv, g_pre);
         buf_printf(b, "sp_%s_new(", ncls->c_name);
         emit_ctor_new_args(c, id, new_cls, initm, scls, b);
         buf_puts(b, ")");
@@ -9194,11 +9199,17 @@ static int refl_md_kernel_rows(Compiler *c, int k, const ReflNames *asked, Buf *
    functions. Both are Kernel's own methods, with inherit or without. Only
    the names the callers ask (asked; NULL where one asks by a value). The
    count of rows. */
+/* cplan_table_vis_cells, of the class cls's chain takes the method from too (cplan_body_word_class) */
+static int refl_table_cells(Compiler *c, int cls, const char *qm, const LocalVar **gv, const LocalVar **gw) {
+  if (cplan_table_vis_cells(c, cls, qm, gv, gw)) return 1;
+  int o = cplan_body_word_class(c, cls, qm);
+  return o >= 0 && o != cls && cplan_table_vis_cells(c, o, qm, gv, gw);
+}
 /* The visibility bits (core_bit_of_vis) a reflection row answers for cls's instance method qm: bits, or where the
    run tells its visibility (cplan_table_vis_cells), its cells', bits while no version is live */
 static void refl_vis_bits(Compiler *c, int cls, const char *qm, int bits, Buf *rows) {
   const LocalVar *gv = NULL, *gw = NULL;
-  if (!cplan_table_vis_cells(c, cls, qm, &gv, &gw)) { buf_printf(rows, "%d", bits); return; }
+  if (!refl_table_cells(c, cls, qm, &gv, &gw)) { buf_printf(rows, "%d", bits); return; }
   buf_puts(rows, "((");
   emit_vis_cell_eq(c, gv, 1, rows);
   buf_puts(rows, ") ? ((");
@@ -9400,7 +9411,7 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
       emit_c_escaped(&rows, qm);
       /* (a visibility the run tells: its cell's, while the version is live) */
       const LocalVar *gv = NULL, *gw = NULL;
-      if (cplan_table_vis_cells(c, k, qm, &gv, &gw)) {
+      if (refl_table_cells(c, k, qm, &gv, &gw)) {
         buf_printf(&rows, "\")) return (inherit || %d) && ((", own);
         refl_vis_bits(c, k, qm, vis, &rows);
         buf_puts(&rows, " & mask) != 0);\n");

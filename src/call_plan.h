@@ -1336,6 +1336,8 @@ int cplan_hook_at(Compiler *c, int id, int cid, const char *name);
    optional, a rest, a keyword; a block parameter unless blk_ok, which asks
    Method#arity's question: a block parameter does not count). */
 int ver_plain_arity(Compiler *c, int s, int blk_ok);
+/* Is method mi the to_ary, or the `__missing to_str`, desugar_missing_to_ary makes of a class's method_missing? */
+int cplan_made_to_ary(const Compiler *c, int mi);
 /* The #to_ary a call node id makes on its operand op, an instance of class
    cid (rb_check_array_type), as cplan_implied_target answers it: -1 for an
    Array subclass, which is an Array already and never calls its own. */
@@ -2173,6 +2175,7 @@ typedef enum {
   /* a boxed receiver's `each { }` beside a program's own each: the kinds
      PB_ENUM_PROC serves walk inline at the call (cplan_each_split) */
   PB_ENUM_INLINE,
+  PB_IO_IOCTL,
   PB_NFAMILIES
 } PolyFamily;
 
@@ -2334,6 +2337,7 @@ typedef struct {
 typedef struct {
   CMethodArm *arm;
   int n, has_accessor;
+  int left_out;   /* a class with a method of the name that the receiver never holds has no arm */
 } CMethodArms;
 CMethodArms cplan_boxed_cmethods(Compiler *c, int id, const char *name, int argc, const int *argv);
 PolyPlan cplan_poly_cmeth(Compiler *c, int id);
@@ -2629,7 +2633,7 @@ void pa_report(void);
    (analyze_nil.c) alone; pure. A receiver qualifies when it is a typed
    pointer of a String, an Array, a Hash, an IO or a Method, and the fact says it may
    be nil from a nil the program writes (NFW_NIL, NFW_NO_ELSE,
-   NFW_SAFE_NAV, NFW_UNSET). An ivar keeps ivar_nil_recv_guard's policy;
+   NFW_SAFE_NAV, NFW_UNSET). An ivar keeps cplan_ivar_nil_recv_guard's policy;
    a local or a global qualifies when its slot holds the pointer or a
    shared String's handle, where the test reads it. Inside the call's own
    emission the receiver is seen as tested (Repr.nil_tested, a view), so
@@ -3769,6 +3773,10 @@ int cplan_presence_cells(Compiler *c, int id, int cls, unsigned side, const char
    the run tells (elab_version_vis -1: `private :m if c` in the class body), where both are kept: a reader with
    no call (the reflection table) reads the visibility the run gave it. 0 for any other. */
 int cplan_table_vis_cells(Compiler *c, int cls, const char *name, const LocalVar **ver, const LocalVar **vis);
+/* The class whose def of `name` class cls's chain reaches, where a word that a method body runs may set the visibility
+   of its one version, and no word of a class below it stands before: the class the cells of cplan_table_vis_cells are
+   of. -1 for none */
+int cplan_body_word_class(Compiler *c, int cls, const char *name);
 /* Does every version of cs answer as none live does (els), each known now: the answer reads no cell */
 int cplan_cells_fixed(const CplanCells *cs);
 /* Do the cells hold Integer slots the run-time test reads (repr_slot_kind), each visibility cell kept? */
@@ -4424,5 +4432,12 @@ int cplan_core_aref_class_valued(Compiler *c);
 /* Leading statement count of block `body` that belongs to parameter setup
    (`bp_rebind`, `destr_splice`, `bs_prologue`) and must be skipped on `redo`. */
 int cplan_block_param_rebind_len(const NodeTable *nt, int body);
+
+/* Layer 1 ivar/receiver nil-guard policy: whether call id requires a nil
+   guard on its ivar (or parenthesized-ivar) receiver under the release/debug
+   policy, and whether that receiver must be evaluated once into a temp. */
+int cplan_ivar_nil_recv_guard(Compiler *c, int id, int *recv_out);
+int cplan_nil_recv_guard(Compiler *c, int id, int *recv_out);
+int cplan_nil_guard_reads_once(const NodeTable *nt, int grecv);
 
 #endif
